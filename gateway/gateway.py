@@ -2554,34 +2554,71 @@ class SenseGateway:
 
     def check_update(self) -> dict[str, Any]:
         repo = os.environ.get("SPEAKDOCK_GITHUB_REPO", "gggoe/SpeakDock").strip()
-        url = f"https://raw.githubusercontent.com/{repo}/main/VERSION"
+        npm_pkg = os.environ.get("SPEAKDOCK_NPM_PKG", "speakdock-mcp").strip()
         release_url = f"https://github.com/{repo}/releases"
         update_script = BASE_DIR / "scripts" / "update.ps1"
         is_git = (BASE_DIR / ".git").exists() or (BASE_DIR.parent / ".git").exists()
+        norm_base = str(BASE_DIR).replace("\\", "/").lower()
+        install_kind = "source" if is_git else ("plugin" if "/node_modules/" in norm_base else "portable")
         can_auto = bool(update_script.is_file() and is_git)
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": f"SpeakDock/{APP_VERSION}"})
-            with urllib.request.urlopen(req, timeout=8.0) as resp:
-                latest = resp.read().decode("utf-8", errors="ignore").strip().splitlines()[0].strip()
-            has_upd = self._parse_ver_tuple(latest) > self._parse_ver_tuple(APP_VERSION)
-            return {
-                "ok": True,
-                "current": APP_VERSION,
-                "latest": latest,
-                "has_update": has_upd,
-                "can_auto_update": can_auto,
-                "release_url": release_url,
-            }
-        except Exception as e:
+        update_cmd = f"dsh plugin add github:{repo}" if install_kind == "plugin" else ""
+        update_hint = {
+            "source": "点击下方按钮自动拉取更新并重启网关",
+            "plugin": f"插件安装模式：请在终端运行 {update_cmd}，完成后重启网关",
+            "portable": "便携目录模式：请点击下载新版压缩包覆盖更新（保留 config.yml）",
+        }.get(install_kind, "")
+
+        sources = [
+            ("github", f"https://raw.githubusercontent.com/{repo}/main/VERSION", "text"),
+            ("npmjs", f"https://registry.npmjs.org/{npm_pkg}", "npm"),
+            ("npmmirror", f"https://registry.npmmirror.com/{npm_pkg}", "npm"),
+        ]
+        latest = ""
+        used_source = ""
+        last_err = ""
+        for src_name, url, fmt in sources:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": f"SpeakDock/{APP_VERSION}"})
+                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                    raw = resp.read().decode("utf-8", errors="ignore").strip()
+                if fmt == "text":
+                    cand = raw.splitlines()[0].strip() if raw else ""
+                else:
+                    data = json.loads(raw)
+                    cand = str((data.get("dist-tags") or {}).get("latest") or "").strip()
+                if cand and re.search(r"\d+\.\d+", cand):
+                    latest = cand
+                    used_source = src_name
+                    break
+            except Exception as e:
+                last_err = f"{src_name}: {e}"
+
+        if not latest:
             return {
                 "ok": False,
                 "current": APP_VERSION,
                 "latest": "",
                 "has_update": False,
+                "install_kind": install_kind,
                 "can_auto_update": can_auto,
+                "update_hint": update_hint,
+                "update_cmd": update_cmd,
                 "release_url": release_url,
-                "error": str(e),
+                "error": last_err or "无法连接更新源",
             }
+        has_upd = self._parse_ver_tuple(latest) > self._parse_ver_tuple(APP_VERSION)
+        return {
+            "ok": True,
+            "current": APP_VERSION,
+            "latest": latest,
+            "source": used_source,
+            "has_update": has_upd,
+            "install_kind": install_kind,
+            "can_auto_update": can_auto,
+            "update_hint": update_hint,
+            "update_cmd": update_cmd,
+            "release_url": release_url,
+        }
 
     def apply_update(self) -> dict[str, Any]:
         update_script = BASE_DIR / "scripts" / "update.ps1"

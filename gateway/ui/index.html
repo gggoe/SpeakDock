@@ -1133,9 +1133,11 @@
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:10px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.14);">
             <button id="checkUpdateBtn" class="btn sm">🔄 检查更新</button>
             <button id="applyUpdateBtn" class="btn sm primary" style="display:none;">⬆️ 一键更新</button>
+            <button id="copyUpdateCmdBtn" class="btn sm" style="display:none;">📋 复制更新命令</button>
             <a id="releaseLinkBtn" class="btn sm" href="https://github.com/gggoe/SpeakDock/releases" target="_blank" rel="noopener" style="text-decoration:none;display:none;">🔗 下载新版</a>
             <span id="updateStatusText" style="font-size:11px;color:var(--muted);"></span>
           </div>
+          <div id="updateHintText" style="display:none;font-size:11px;color:#fcd34d;margin-top:6px;line-height:1.45;"></div>
         </div>
       </div>
 
@@ -2362,17 +2364,33 @@ $('refreshFeiyuBtn').addEventListener('click', () => {
   showSettingsToast('↻ 已刷新肥鱼会话列表', 1800);
 });
 
+let lastUpdateCmd = '';
+$('copyUpdateCmdBtn').addEventListener('click', async () => {
+  if (!lastUpdateCmd) return;
+  try {
+    await navigator.clipboard.writeText(lastUpdateCmd);
+    showSettingsToast(`📋 已复制：${lastUpdateCmd}`, 2600);
+  } catch {
+    showSettingsToast(`请手动复制：${lastUpdateCmd}`, 3500);
+  }
+});
+
 $('checkUpdateBtn').addEventListener('click', async () => {
   const st = $('updateStatusText');
+  const hint = $('updateHintText');
   const applyBtn = $('applyUpdateBtn');
+  const copyBtn = $('copyUpdateCmdBtn');
   const relLink = $('releaseLinkBtn');
-  st.textContent = '正在检查 GitHub 最新版本...';
+  st.textContent = '正在检查最新版本...';
+  hint.style.display = 'none';
   applyBtn.style.display = 'none';
+  copyBtn.style.display = 'none';
   relLink.style.display = 'none';
+  lastUpdateCmd = '';
   try {
     const d = await api('/update/check');
     if (!d?.ok) {
-      st.textContent = `检查失败：${d?.error || '无法连接 GitHub'}`;
+      st.textContent = `检查失败：${d?.error || '无法连接更新源'}`;
       relLink.href = d?.release_url || 'https://github.com/gggoe/SpeakDock/releases';
       relLink.style.display = 'inline-flex';
       return;
@@ -2384,10 +2402,19 @@ $('checkUpdateBtn').addEventListener('click', async () => {
       if (d.can_auto_update) {
         applyBtn.textContent = `⬆️ 一键更新到 v${d.latest}`;
         applyBtn.style.display = 'inline-flex';
+      } else {
+        if (d.update_hint) {
+          hint.textContent = `💡 ${d.update_hint}`;
+          hint.style.display = 'block';
+        }
+        if (d.update_cmd) {
+          lastUpdateCmd = d.update_cmd;
+          copyBtn.style.display = 'inline-flex';
+        }
       }
       showSettingsToast(`🎉 发现新版本 v${d.latest}`, 3500);
     } else {
-      st.textContent = `✅ 已是最新版本 v${d.current}`;
+      st.textContent = `✅ 已是最新版本 v${d.current}${d.source ? ` (${d.source})` : ''}`;
       showSettingsToast(`✅ 当前已是最新版本 v${d.current}`, 2400);
     }
   } catch (err) {
