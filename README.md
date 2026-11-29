@@ -261,6 +261,12 @@ Windows 限制非交互桌面会话（例如部分 IDE 后台子进程）截取�
 **Q4：如何彻底关闭后台进程？**
 直接点击浮窗右上角的 **`×`** 关闭窗口即可（默认 `close_window_shutdown_gateway: true`，网关会在 2 秒内自动完成全员下麦、关麦并退出进程；按 `F5` 刷新不会误关）。
 
+**Q5：首次启动 DSH 插件时 `npx -y speakdock-mcp` 较慢或卡住怎么办？**
+首次运行会联网下载 `speakdock-mcp` 及其依赖。如果国内直连较慢，可配置 `HTTPS_PROXY` 环境变量，或提前将 npm 切换为国内镜像：
+```powershell
+npm config set registry https://registry.npmmirror.com
+```
+
 ---
 
 ## 升级与维护
@@ -273,7 +279,7 @@ Windows 限制非交互桌面会话（例如部分 IDE 后台子进程）截取�
   cd SpeakDock
   powershell -ExecutionPolicy Bypass -File .\gateway\scripts\update.ps1
   ```
-- 如果通过 DSH 插件安装，可按需运行 `dsh plugin update speakdock` 同步 DSH 侧插件元数据（MCP 本体通过 `npx -y speakdock-mcp` 自动保持最新）。
+- 如果通过 DSH 插件安装，重跑一次 `dsh plugin add github:gggoe/SpeakDock` 即可最稳更新 DSH 侧插件元数据（MCP 本体通过 `npx -y speakdock-mcp` 自动保持最新）。
 
 ### 开发者一键升版发布
 

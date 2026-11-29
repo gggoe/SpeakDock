@@ -17,8 +17,9 @@ venv/
 __pycache__/
 *.py[cod]
 
-# Node dependencies
+# Node dependencies & pack tarballs
 node_modules/
+*.tgz
 
 # OS & editor junk
 .DS_Store

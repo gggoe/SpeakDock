@@ -28,4 +28,4 @@ Write-Host "[4/4] Restarting SpeakDock Gateway..."
 
 Write-Host ""
 Write-Host "SpeakDock updated to v$ver!"
-Write-Host "  - If you use DSH plugin, also run: dsh plugin update speakdock"
+Write-Host "  - If you use DSH plugin, also run: dsh plugin add github:gggoe/SpeakDock"
