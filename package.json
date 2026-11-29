@@ -19,6 +19,8 @@
     "speakdock-mcp": "./plugins/dsh/mcp-sense.js"
   },
   "files": [
+    "VERSION",
+    "CHANGELOG.md",
     "plugins/dsh/mcp-sense.js",
     "gateway",
     "cordis.patch.yml",

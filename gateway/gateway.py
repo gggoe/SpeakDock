@@ -95,10 +95,18 @@ def _read_app_version() -> str:
     for p in (BASE_DIR / "VERSION", BASE_DIR.parent / "VERSION"):
         if p.is_file():
             try:
-                v = p.read_text(encoding="utf-8").strip()
+                v = p.read_text(encoding="utf-8").strip().splitlines()[0].strip()
                 if v:
                     return v
             except OSError:
+                pass
+    for p in (BASE_DIR / "package.json", BASE_DIR.parent / "package.json"):
+        if p.is_file():
+            try:
+                v = str(json.loads(p.read_text(encoding="utf-8")).get("version") or "").strip()
+                if v:
+                    return v
+            except Exception:
                 pass
     return "0.5.0"
 
