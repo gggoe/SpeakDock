@@ -7,5 +7,5 @@
         command: npx
         args:
           - -y
-          - speakdock-mcp
+          - speakdock-mcp@latest
         toolCallTimeoutMs: 90000

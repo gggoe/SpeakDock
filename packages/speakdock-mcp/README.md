@@ -9,7 +9,7 @@ Official MCP stdio server for **[SpeakDock](https://github.com/gggoe/SpeakDock)*
   "mcpServers": {
     "sense": {
       "command": "npx",
-      "args": ["-y", "speakdock-mcp"],
+      "args": ["-y", "speakdock-mcp@latest"],
       "env": {
         "SENSE_GATEWAY_URL": "http://127.0.0.1:8780",
         "SENSE_TARGET": "dsh"

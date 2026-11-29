@@ -190,7 +190,7 @@ powershell -ExecutionPolicy Bypass -File .\gateway\scripts\open-window.ps1
   "mcpServers": {
     "speakdock": {
       "command": "npx",
-      "args": ["-y", "speakdock-mcp"],
+      "args": ["-y", "speakdock-mcp@latest"],
       "env": {
         "SENSE_TARGET": "claude",
         "SENSE_GATEWAY_URL": "http://127.0.0.1:8780"
@@ -271,15 +271,10 @@ npm config set registry https://registry.npmmirror.com
 
 ## 升级与维护
 
-### 用户一键更新（界面点一下即可，零命令行）
+### 用户一键更新（按安装方式区分）
 
-- **图形界面一键更新（推荐）**：打开浮窗右上角 **`⚙️ → 🎛️ 设备 → 🔒 本机感官网关信息`**，点击 **「🔄 检查更新」**；检测到新版本后直接点击 **「⬆️ 一键更新」**，会自动拉取代码、更新依赖并重启网关（完整保留你的 `config.yml`、`volc_voices.json` 与聊天记录）。
-- **命令行更新（可选）**：
-  ```powershell
-  cd SpeakDock
-  powershell -ExecutionPolicy Bypass -File .\gateway\scripts\update.ps1
-  ```
-- 如果通过 DSH 插件安装，重跑一次 `dsh plugin add github:gggoe/SpeakDock` 即可最稳更新 DSH 侧插件元数据（MCP 本体通过 `npx -y speakdock-mcp` 自动保持最新）。
+- **源码安装用户（`git clone`）**：打开浮窗右上角 **`⚙️ → 🎛️ 设备 → 🔒 本机感官网关信息`**，点击 **「🔄 检查更新」** → **「⬆️ 一键更新」**（或运行 `gateway\scripts\update.ps1`），自动拉取代码、更新依赖并重启网关（保留 `config.yml`、`volc_voices.json` 与聊天记录）。
+- **DSH 插件安装用户（`dsh plugin add`）**：执行 `dsh plugin add github:gggoe/SpeakDock` 更新网关源码，再双击桌面「重启感官网关」即可（MCP 本体通过 `npx -y speakdock-mcp@latest` 自动拉取最新版）。
 
 ### 开发者一键升版发布
 

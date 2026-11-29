@@ -78,7 +78,18 @@ function failText(err) {
   return `感官网关调用失败：${msg}`;
 }
 
-const server = new McpServer({ name: 'sense-gateway', version: '0.1.0' });
+function readMcpVersion() {
+  for (const rel of ['../package.json', '../../package.json']) {
+    try {
+      const p = new URL(rel, import.meta.url);
+      const pkg = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (pkg?.version) return String(pkg.version);
+    } catch {}
+  }
+  return '0.5.0';
+}
+const MCP_VERSION = readMcpVersion();
+const server = new McpServer({ name: 'sense-gateway', version: MCP_VERSION });
 
 /**
  * sense_wait —— 阻塞等一句用户输入。
@@ -225,12 +236,15 @@ server.tool(
         ? '未知（网关 <0.2.1 没有这个字段，用 probe_frame 实测）'
         : (h.frame_ok ? '✅' : `❌${h.frame_error ? `（${String(h.frame_error).slice(0, 80)}）` : ''}`);
       const bits = [
-        `版本 ${h.version ?? '?'} · pid ${h.pid ?? '?'}`,
+        `版本 网关 v${h.version ?? '?'} / MCP v${MCP_VERSION} · pid ${h.pid ?? '?'}`,
         `抓屏 ${frame}`,
         `麦克风 ${h.mic_running ? '在听' : '没开'}`,
         `TTS ${h.voxd_ok ? '在线' : '离线'}${h.tts_speaking ? '（正在说）' : ''}`,
         `当前焦点 ${h?.config?.active_target ?? '?'}`,
       ];
+      if (h.version && String(h.version) !== MCP_VERSION) {
+        bits.push(`⚠️ 版本不一致（网关 v${h.version} vs MCP v${MCP_VERSION}），建议更新并重启网关`);
+      }
       return { content: [{ type: 'text', text: bits.join('\n') }] };
     } catch (err) {
       return { content: [{ type: 'text', text: failText(err) }], isError: true };
