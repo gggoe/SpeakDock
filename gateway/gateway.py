@@ -2552,21 +2552,36 @@ class SenseGateway:
         nums = re.findall(r"\d+", str(v or ""))
         return tuple(int(x) for x in nums[:4]) if nums else (0,)
 
+    def _is_speakdock_repo(self, d: Path) -> bool:
+        try:
+            if not (d / ".git").exists():
+                return False
+            pkg_file = d / "package.json"
+            if not (d / "VERSION").is_file() or not pkg_file.is_file():
+                return False
+            pkg = json.loads(pkg_file.read_text(encoding="utf-8"))
+            return str(pkg.get("name") or "").strip().lower() == "speakdock"
+        except Exception:
+            return False
+
     def check_update(self) -> dict[str, Any]:
         repo = os.environ.get("SPEAKDOCK_GITHUB_REPO", "gggoe/SpeakDock").strip()
         npm_pkg = os.environ.get("SPEAKDOCK_NPM_PKG", "speakdock-mcp").strip()
         release_url = f"https://github.com/{repo}/releases"
         update_script = BASE_DIR / "scripts" / "update.ps1"
-        is_git = (BASE_DIR / ".git").exists() or (BASE_DIR.parent / ".git").exists()
+        is_git = self._is_speakdock_repo(BASE_DIR) or self._is_speakdock_repo(BASE_DIR.parent)
         norm_base = str(BASE_DIR).replace("\\", "/").lower()
         install_kind = "source" if is_git else ("plugin" if "/node_modules/" in norm_base else "portable")
         can_auto = bool(update_script.is_file() and is_git)
         update_cmd = f"dsh plugin add github:{repo}" if install_kind == "plugin" else ""
-        update_hint = {
-            "source": "点击下方按钮自动拉取更新并重启网关",
-            "plugin": f"插件安装模式：请在终端运行 {update_cmd}，完成后重启网关",
-            "portable": "便携目录模式：请点击下载新版压缩包覆盖更新（保留 config.yml）",
-        }.get(install_kind, "")
+        if install_kind == "source" and not can_auto:
+            update_hint = "已检测到 SpeakDock 仓库，但缺少 scripts/update.ps1，请在仓库根目录手动运行 git pull"
+        elif install_kind == "source":
+            update_hint = "点击下方按钮自动拉取更新并重启网关"
+        elif install_kind == "plugin":
+            update_hint = f"插件安装模式：请在终端运行 {update_cmd}，完成后重启网关"
+        else:
+            update_hint = "便携目录模式：请点击下载新版覆盖更新（保留 config.yml）"
 
         sources = [
             ("github", f"https://raw.githubusercontent.com/{repo}/main/VERSION", "text"),
@@ -2624,7 +2639,7 @@ class SenseGateway:
         update_script = BASE_DIR / "scripts" / "update.ps1"
         if not update_script.is_file():
             return {"ok": False, "error": "未找到 update.ps1，请前往 GitHub 手动下载最新版本"}
-        is_git = (BASE_DIR / ".git").exists() or (BASE_DIR.parent / ".git").exists()
+        is_git = self._is_speakdock_repo(BASE_DIR) or self._is_speakdock_repo(BASE_DIR.parent)
         if not is_git:
             return {"ok": False, "error": "当前目录非 Git 仓库，请前往 GitHub 下载覆盖更新"}
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
