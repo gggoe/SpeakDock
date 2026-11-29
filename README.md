@@ -2,6 +2,7 @@
 
 **跨 AI 宿主的本机实时语音与屏幕陪看浮窗（MCP 语音停靠坞）**
 
+[![Version](https://img.shields.io/badge/Version-v0.5.0-10b981.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](https://www.python.org/)
 [![Node.js 18+](https://img.shields.io/badge/Node.js-18%2B-339933.svg)](https://nodejs.org/)
@@ -259,6 +260,30 @@ Windows 限制非交互桌面会话（例如部分 IDE 后台子进程）截取�
 
 **Q4：如何彻底关闭后台进程？**
 直接点击浮窗右上角的 **`×`** 关闭窗口即可（默认 `close_window_shutdown_gateway: true`，网关会在 2 秒内自动完成全员下麦、关麦并退出进程；按 `F5` 刷新不会误关）。
+
+---
+
+## 升级与维护
+
+### 用户一键更新（保留个人配置与聊天记录）
+
+```powershell
+# 1. 更新网关与浮窗（不会覆盖 config.yml、volc_voices.json 和聊天记录）
+cd SpeakDock
+powershell -ExecutionPolicy Bypass -File .\gateway\scripts\update.ps1
+
+# 2. 如果通过 DSH 插件安装，同步更新插件
+dsh plugin update speakdock
+```
+
+### 开发者一键升版发布
+
+```powershell
+# 同步更新 VERSION、package.json、speakdock-mcp、antigravity plugin.json
+powershell -ExecutionPolicy Bypass -File .\scripts\bump-version.ps1 0.5.1
+```
+
+版本更新历史见 [CHANGELOG.md](./CHANGELOG.md)。
 
 ---
 

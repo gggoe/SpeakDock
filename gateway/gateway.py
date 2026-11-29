@@ -91,6 +91,19 @@ def apply_data_dir(raw_dir: str | None) -> Path:
         d.mkdir(parents=True, exist_ok=True)
     return DATA_DIR
 
+def _read_app_version() -> str:
+    for p in (BASE_DIR / "VERSION", BASE_DIR.parent / "VERSION"):
+        if p.is_file():
+            try:
+                v = p.read_text(encoding="utf-8").strip()
+                if v:
+                    return v
+            except OSError:
+                pass
+    return "0.5.0"
+
+
+APP_VERSION = _read_app_version()
 DEFAULT_HOST = os.environ.get("SENSE_GATEWAY_HOST", "127.0.0.1")
 DEFAULT_PORT = int(os.environ.get("SENSE_GATEWAY_PORT", "8780"))
 
@@ -2458,7 +2471,7 @@ class SenseGateway:
         return {
             "ok": True,
             "service": "sense-gateway",
-            "version": "0.5.0",
+            "version": APP_VERSION,
             "pid": os.getpid(),
             "started_at": self.started_at,
             "seq": self.bus.seq,
