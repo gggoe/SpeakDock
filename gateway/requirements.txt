@@ -1,0 +1,11 @@
+aiohttp>=3.10
+edge-tts>=7.0
+mss>=10.0
+numpy>=2.0
+pillow>=11.0
+PyAudioWPatch>=0.2.12
+pyyaml>=6.0
+sherpa-onnx>=2.0
+sounddevice>=0.5
+soundfile>=0.13
+tabulate>=0.9

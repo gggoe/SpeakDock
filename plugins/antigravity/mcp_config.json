@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "sense-companion": {
+      "command": "D:\\tools\\node\\node.exe",
+      "args": [
+        "${PLUGIN_ROOT}/server/index.mjs"
+      ],
+      "env": {
+        "SENSE_GATEWAY_URL": "http://127.0.0.1:8780"
+      }
+    }
+  }
+}

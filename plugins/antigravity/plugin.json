@@ -1,0 +1,11 @@
+{
+  "name": "sense-companion",
+  "displayName": "Sense Companion (语音与实时陪看)",
+  "description": "Local voice conversation and real-time screen companion for Antigravity via the shared Sense Gateway.",
+  "version": "0.1.0",
+  "suggestedPrompts": [
+    "打开语音陪看侧边栏控制台",
+    "看一眼我现在的屏幕并告诉我上面有什么",
+    "开启语音对话模式并语音回复我"
+  ]
+}

@@ -1,0 +1,2477 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SpeakDock · 跨宿主实时语音浮窗</title>
+<style>
+  :root {
+    --bg: #0f1117;
+    --panel: rgba(24, 28, 38, 0.9);
+    --card: rgba(34, 39, 53, 0.76);
+    --card-hi: rgba(42, 48, 66, 0.88);
+    --border: rgba(255, 255, 255, 0.09);
+    --border-hi: rgba(129, 140, 248, 0.45);
+    --text: #eef1f7;
+    --muted: #98a2b3;
+    --agy: linear-gradient(135deg, rgba(139, 92, 246, 0.22), rgba(99, 102, 241, 0.14));
+    --agy-border: rgba(167, 139, 250, 0.32);
+    --dsh: linear-gradient(135deg, rgba(14, 165, 233, 0.22), rgba(6, 182, 212, 0.14));
+    --dsh-border: rgba(56, 189, 248, 0.34);
+    --user: linear-gradient(135deg, #2563eb, #4f46e5);
+    --ok: #22c55e;
+    --warn: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    overflow: hidden;
+  }
+  .shell {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    padding: 10px 11px;
+    gap: 8px;
+    position: relative;
+    background:
+      radial-gradient(circle at 12% 0%, rgba(139, 92, 246, 0.14), transparent 42%),
+      radial-gradient(circle at 92% 100%, rgba(14, 165, 233, 0.14), transparent 42%),
+      var(--bg);
+  }
+
+  /* Header */
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 9px;
+    border-radius: 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+    z-index: 20;
+  }
+  .status-wrap {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #64748b;
+    flex-shrink: 0;
+    transition: all 0.2s;
+  }
+  .dot.online { background: #38bdf8; }
+  .dot.live { background: #22c55e; box-shadow: 0 0 8px rgba(34, 197, 94, 0.7); }
+  .dot.speaking { background: #f59e0b; box-shadow: 0 0 10px rgba(245, 158, 11, 0.9); }
+  .dot.offline { background: #ef4444; }
+  .title-block { min-width: 0; }
+  .title {
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sub {
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .win-tools {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .opacity-wrap {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--muted);
+    background: rgba(255, 255, 255, 0.04);
+    padding: 2px 6px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+  }
+  .opacity-wrap input[type="range"] {
+    width: 46px;
+    accent-color: #818cf8;
+    cursor: pointer;
+  }
+
+  /* Main Chat Workspace */
+  .main-view {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .main-view.hidden { display: none; }
+
+  /* Toolbar */
+  .toolbar {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+    align-items: center;
+  }
+  .btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: transform 0.08s, background 0.15s, border-color 0.15s;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.11); }
+  .btn:active:not(:disabled) { transform: scale(0.97); }
+  .btn:disabled { opacity: 0.42; cursor: not-allowed; }
+  .btn.icon { padding: 5px 7px; font-size: 12px; }
+  .btn.sm { padding: 4px 9px; font-size: 11.5px; border-radius: 7px; }
+  .btn.pin-on { background: rgba(139, 92, 246, 0.28); border-color: rgba(167, 139, 250, 0.55); color: #ede9fe; }
+  .btn.primary {
+    background: linear-gradient(135deg, #2563eb, #4f46e5);
+    border-color: rgba(129, 140, 248, 0.65);
+    color: #fff;
+  }
+  .btn.primary:hover:not(:disabled) { background: linear-gradient(135deg, #3b82f6, #6366f1); }
+  .btn.active-ok {
+    background: rgba(34, 197, 94, 0.18);
+    border-color: rgba(34, 197, 94, 0.5);
+    color: #86efac;
+  }
+  .btn.mic-on {
+    flex: 1;
+    background: linear-gradient(135deg, #16a34a, #059669);
+    border-color: rgba(52, 211, 153, 0.6);
+    color: #fff;
+  }
+  .btn.mic-off {
+    flex: 1;
+    background: linear-gradient(135deg, #2563eb, #4f46e5);
+    border-color: rgba(99, 102, 241, 0.6);
+    color: #fff;
+  }
+  .btn.pulsing { box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.35); }
+  .btn.warn { background: #d97706; border-color: #f59e0b; color: #fff; }
+
+  /* Target Pills */
+  .focus-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .pills {
+    display: flex;
+    gap: 4px;
+    background: rgba(255, 255, 255, 0.04);
+    padding: 3px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+  }
+  .pill-group {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 6px;
+    padding: 0 2px;
+    transition: background 0.15s;
+  }
+  .pill-group.active-agy { background: rgba(139, 92, 246, 0.32); }
+  .pill-group.active-dsh { background: rgba(14, 165, 233, 0.32); }
+  .pill-group.active-qq { background: rgba(236, 72, 153, 0.3); }
+  .dot-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    padding: 4px 4px 4px 6px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 99px;
+  }
+  .dot-btn:hover .mini-dot {
+    transform: scale(1.35);
+    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.16);
+  }
+  .mini-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #525d70;
+    flex-shrink: 0;
+    transition: all 0.18s;
+  }
+  .mini-dot.on {
+    background: #22c55e;
+    box-shadow: 0 0 7px rgba(34, 197, 94, 0.9);
+  }
+  .mini-dot.busy {
+    background: #fbbf24;
+    box-shadow: 0 0 8px rgba(251, 191, 36, 0.95);
+    animation: pulse-dot 1.4s ease-in-out infinite;
+  }
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.55; transform: scale(0.92); }
+  }
+  .mini-dot.waking {
+    background: #f59e0b;
+    box-shadow: 0 0 8px rgba(245, 158, 11, 0.95);
+  }
+  .pill {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11px;
+    padding: 3px 7px 3px 2px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .pill-group.active-agy .pill { color: #ede9fe; }
+  .pill-group.active-dsh .pill { color: #e0f2fe; }
+  .pill-group.active-qq .pill { color: #fce7f3; }
+  .live-hint {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .live-hint.warn { color: #fbbf24; }
+  .live-hint.thinking { color: #c4b5fd; }
+
+  /* Preview */
+  .preview-box {
+    display: none;
+    padding: 7px;
+    border-radius: 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .preview-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 5px;
+  }
+  .preview-box img {
+    width: 100%;
+    max-height: 150px;
+    object-fit: contain;
+    border-radius: 6px;
+    background: #000;
+    display: block;
+  }
+
+  /* Chat Stream */
+  .chat-list {
+    flex: 1 1 auto;
+    min-height: 120px;
+    overflow-y: auto;
+    padding: 9px;
+    border-radius: 12px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    scroll-behavior: smooth;
+  }
+  .chat-list::-webkit-scrollbar,
+  .settings-scroll::-webkit-scrollbar { width: 5px; }
+  .chat-list::-webkit-scrollbar-thumb,
+  .settings-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 99px; }
+  .empty {
+    margin: auto;
+    text-align: center;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.6;
+    padding: 14px;
+  }
+  .row { display: flex; width: 100%; }
+  .row.user { justify-content: flex-end; }
+  .row.assistant { justify-content: flex-start; }
+  .bubble {
+    max-width: 88%;
+    padding: 6px 10px;
+    border-radius: 11px;
+    font-size: 12.5px;
+    line-height: 1.42;
+    word-break: break-word;
+  }
+  .row.user .bubble {
+    background: var(--user);
+    color: #fff;
+    border-bottom-right-radius: 3px;
+    box-shadow: 0 2px 10px rgba(37, 99, 235, 0.25);
+  }
+  .row.assistant.src-antigravity .bubble {
+    background: var(--agy);
+    border: 1px solid var(--agy-border);
+    border-bottom-left-radius: 3px;
+  }
+  .row.assistant.src-dsh .bubble {
+    background: var(--dsh);
+    border: 1px solid var(--dsh-border);
+    border-bottom-left-radius: 3px;
+  }
+  .row.assistant.src-other .bubble {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-bottom-left-radius: 3px;
+  }
+  .speaker-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    margin-bottom: 2px;
+    opacity: 0.9;
+  }
+  .src-antigravity .speaker-tag { color: #c4b5fd; }
+  .src-dsh .speaker-tag { color: #7dd3fc; }
+  .bubble-text { white-space: pre-wrap; }
+  .bubble-meta {
+    margin-top: 2px;
+    font-size: 10px;
+    line-height: 1.1;
+    opacity: 0.65;
+    text-align: right;
+  }
+
+  /* Composer */
+  .composer {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .composer input {
+    flex: 1;
+    padding: 8px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text);
+    font-size: 12.5px;
+    outline: none;
+  }
+  .composer input:focus { border-color: rgba(129, 140, 248, 0.6); }
+
+  /* Full-Height In-Window Settings View */
+  .settings-view {
+    display: none;
+    flex: 1 1 auto;
+    min-height: 0;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .settings-view.open { display: flex; }
+  .settings-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .seg-tabs {
+    display: inline-flex;
+    gap: 3px;
+    background: rgba(255, 255, 255, 0.04);
+    padding: 3px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+  }
+  .seg-tab {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .seg-tab:hover { color: var(--text); }
+  .seg-tab.active {
+    background: rgba(99, 102, 241, 0.32);
+    color: #eef2ff;
+    box-shadow: inset 0 0 0 1px rgba(129, 140, 248, 0.45);
+  }
+  .settings-toast {
+    display: none;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: rgba(79, 70, 229, 0.24);
+    border: 1px solid rgba(129, 140, 248, 0.45);
+    color: #e0e7ff;
+    font-size: 11.5px;
+    flex-shrink: 0;
+  }
+  .settings-toast.show { display: block; }
+  .settings-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    padding-right: 2px;
+  }
+  .tab-pane { display: none; flex-direction: column; gap: 9px; }
+  .tab-pane.active { display: flex; }
+
+  /* Voice Mode & Recommendation Cards (inspired by clean comparison layout) */
+  .set-card {
+    padding: 11px 12px;
+    border-radius: 11px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    transition: border-color 0.18s, box-shadow 0.18s;
+  }
+  .set-card.selected {
+    border-color: rgba(129, 140, 248, 0.62);
+    box-shadow: 0 0 0 1px rgba(129, 140, 248, 0.24) inset, 0 4px 18px rgba(15, 23, 42, 0.35);
+  }
+  .mode-top-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .radio-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .radio-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    user-select: none;
+  }
+  .radio-label input[type="radio"] {
+    accent-color: #6366f1;
+    cursor: pointer;
+    margin: 0;
+  }
+  .status-pill {
+    font-size: 11px;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .status-pill .s-ok { color: #4ade80; font-weight: 600; }
+  .status-pill .s-off { color: #94a3b8; }
+  .mode-current {
+    margin-top: 7px;
+    font-size: 12px;
+    color: var(--text);
+  }
+  .mode-current strong { color: #c7d2fe; }
+  .mode-note {
+    margin-top: 3px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .pack-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .pack-title {
+    font-size: 13px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .badge {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 99px;
+    border: 1px solid transparent;
+  }
+  .badge.rec {
+    background: rgba(99, 102, 241, 0.24);
+    border-color: rgba(129, 140, 248, 0.5);
+    color: #c7d2fe;
+  }
+  .badge.local {
+    background: rgba(34, 197, 94, 0.16);
+    border-color: rgba(74, 222, 128, 0.42);
+    color: #86efac;
+  }
+  .badge.cloud {
+    background: rgba(14, 165, 233, 0.18);
+    border-color: rgba(56, 189, 248, 0.42);
+    color: #7dd3fc;
+  }
+  .pack-meta {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .pack-meta .run-on { color: #4ade80; font-weight: 600; }
+  .pack-sub {
+    margin-top: 4px;
+    font-size: 11.5px;
+    color: #cbd5e1;
+  }
+  .pros-cons {
+    margin-top: 8px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px 12px;
+  }
+  .pros-cons ul {
+    margin: 0;
+    padding-left: 15px;
+    font-size: 11.5px;
+    line-height: 1.55;
+  }
+  .pros-cons ul.pros li { color: #e2e8f0; }
+  .pros-cons ul.pros li::marker { color: #4ade80; }
+  .pros-cons ul.cons li { color: var(--muted); }
+  .pros-cons ul.cons li::marker { color: #64748b; }
+  .honest-note {
+    margin-top: 8px;
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    font-size: 11px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  .pack-actions {
+    margin-top: 9px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .inline-picker {
+    margin-top: 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .inline-picker label {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  /* Section fields */
+  .sec-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text);
+    margin-bottom: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .host-voice-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .host-voice-name {
+    width: 74px;
+    flex-shrink: 0;
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 0;
+    font-size: 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  }
+  .toggle-row:last-child { border-bottom: none; }
+  .toggle-row input[type="checkbox"] { accent-color: #6366f1; cursor: pointer; }
+  .field {
+    margin-top: 7px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .field label { font-size: 11px; color: var(--muted); }
+  select, .field input[type="text"] {
+    width: 100%;
+    padding: 5px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: #0d1017;
+    color: var(--text);
+    font-size: 11.5px;
+    outline: none;
+  }
+  select:focus { border-color: rgba(129, 140, 248, 0.6); }
+  .row-inline { display: flex; gap: 5px; align-items: center; }
+  .info-grid {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 4px 10px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .info-grid span:nth-child(even) { color: #cbd5e1; text-align: right; }
+  .local-mode-banner {
+    display: none;
+    margin-top: 6px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    background: rgba(34, 197, 94, 0.12);
+    border: 1px solid rgba(74, 222, 128, 0.35);
+    color: #bbf7d0;
+    font-size: 11px;
+  }
+  .local-mode-banner.show { display: block; }
+  .usage-line {
+    margin-top: 8px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .usage-line.on { color: #86efac; font-weight: 600; }
+  .volc-box {
+    margin-top: 9px;
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: rgba(14, 165, 233, 0.07);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+  }
+  .volc-box summary {
+    cursor: pointer;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #7dd3fc;
+    user-select: none;
+  }
+  .field input[type="password"] {
+    width: 100%;
+    padding: 5px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: #0d1017;
+    color: var(--text);
+    font-size: 11.5px;
+    outline: none;
+  }
+  .volc-list { margin-top: 8px; display: flex; flex-direction: column; gap: 5px; }
+  .volc-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 7px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--border);
+    font-size: 11px;
+  }
+  .volc-item .vi-meta { color: var(--muted); font-size: 10.5px; }
+  .pending-imgs {
+    display: none;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 10px;
+    border-top: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.55);
+  }
+  .pending-imgs.show { display: flex; }
+  .pending-img {
+    position: relative;
+    width: 52px;
+    height: 52px;
+    border-radius: 7px;
+    overflow: hidden;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    background: #0b1220;
+  }
+  .pending-img img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .pending-img .rm-img {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 16px;
+    height: 16px;
+    border: none;
+    border-radius: 50%;
+    background: rgba(15, 23, 42, 0.85);
+    color: #f8fafc;
+    font-size: 10px;
+    line-height: 16px;
+    padding: 0;
+    cursor: pointer;
+  }
+  .bubble-imgs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .bubble-imgs a {
+    display: block;
+    border-radius: 7px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+  }
+  .bubble-imgs img {
+    max-width: 180px;
+    max-height: 130px;
+    object-fit: cover;
+    display: block;
+  }
+  body.drag-over .shell {
+    outline: 2px dashed #60a5fa;
+    outline-offset: -3px;
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="header">
+    <div class="status-wrap">
+      <span id="gwDot" class="dot"></span>
+      <div class="title-block">
+        <div id="gwSub" class="sub" style="font-size:11.5px;color:var(--text);font-weight:500;">正在连接本机感官网关...</div>
+      </div>
+    </div>
+    <div class="win-tools">
+      <div class="opacity-wrap" title="窗口透明度（透视感）">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="opacity:0.85;flex-shrink:0;">
+          <circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M8 1.8A6.2 6.2 0 0 1 8 14.2Z" fill="currentColor"/>
+        </svg>
+        <input id="opacitySlider" type="range" min="45" max="100" value="92" />
+      </div>
+      <button id="reloadWinBtn" class="btn icon" title="刷新浮窗（等同于 F5）">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M13.2 8A5.2 5.2 0 1 1 11.7 4.3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          <path d="M12.2 2v2.8H9.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+      <button id="pinBtn" class="btn icon pin-on" title="切换始终置顶">📌</button>
+      <button id="settingsBtn" class="btn icon" title="设置（语音方案推荐 / 音色 / 声卡 / 陪看）">⚙️</button>
+    </div>
+  </div>
+
+  <!-- Main Chat View -->
+  <div id="mainView" class="main-view">
+    <div class="toolbar">
+      <button id="micBtn" class="btn mic-off">🎤 开启麦克风</button>
+      <button id="stopTtsBtn" class="btn" disabled>🔇 打断</button>
+      <button id="peekBtn" class="btn icon" title="截屏预览">👁️</button>
+      <button id="clearBtn" class="btn icon" title="清空气泡">🧹</button>
+    </div>
+
+    <div class="focus-bar">
+      <div id="pillsBar" class="pills"></div>
+      <div id="liveHint" class="live-hint">准备就绪</div>
+    </div>
+
+    <div id="previewBox" class="preview-box">
+      <div class="preview-head">
+        <span id="previewMeta">屏幕预览</span>
+        <button id="closePreviewBtn" class="btn icon">✕</button>
+      </div>
+      <img id="screenPreview" alt="screen preview" />
+    </div>
+
+    <div id="chatList" class="chat-list"></div>
+
+    <div id="pendingImgs" class="pending-imgs"></div>
+
+    <div class="composer">
+      <button id="imgPickBtn" class="btn icon" title="添加图片（也支持 Ctrl+V 直接粘贴截图或拖入图片）">🖼️</button>
+      <input id="imgFileInput" type="file" accept="image/*" multiple style="display:none;" />
+      <input id="chatInput" type="text" placeholder="输入消息或 Ctrl+V 粘贴图片（支持拖图）..." />
+      <button id="sendBtn" class="btn primary">发送</button>
+    </div>
+  </div>
+
+  <!-- Settings Overlay View -->
+  <div id="settingsView" class="settings-view" aria-hidden="true">
+    <div class="settings-topbar">
+      <div class="seg-tabs">
+        <button class="seg-tab active" data-tab="voice">🎙️ 语音</button>
+        <button class="seg-tab" data-tab="device">🎛️ 设备</button>
+        <button class="seg-tab" data-tab="params">🧩 全部参数</button>
+      </div>
+      <div style="display:flex;gap:5px;align-items:center;">
+        <button id="openConfigBtn" class="btn sm" title="用系统编辑器打开 config.yml">📄 配置文件</button>
+        <button id="closeSettingsBtn" class="btn sm">← 返回</button>
+      </div>
+    </div>
+
+    <div id="settingsToast" class="settings-toast"></div>
+
+    <div class="settings-scroll">
+      <!-- Tab 1: Voice Recommendation & Picker -->
+      <div id="tabVoice" class="tab-pane active">
+        <!-- Card 1: Recommended Free Online Neural TTS -->
+        <div id="cardOnline" class="set-card selected">
+          <div class="pack-head">
+            <div class="pack-title">
+              <span>🌐 在线免费语音</span>
+              <span class="badge rec">✨ 推荐</span>
+            </div>
+            <div class="pack-meta">0 MB · Edge Neural · 免费</div>
+          </div>
+          <div class="pack-sub">微软免费神经网络人声，开箱即用、语气自然，不需要显卡也不用申请密钥。</div>
+          <div class="pros-cons">
+            <ul class="pros">
+              <li>完全免费、无需密钥</li>
+              <li>不占显卡、免下载安装</li>
+              <li>延迟 0.6~1.2 秒，自然度高</li>
+            </ul>
+            <ul class="cons">
+              <li>需要联网</li>
+              <li>断网时自动切本地兜底</li>
+            </ul>
+          </div>
+          <div id="usageOnline" class="usage-line"></div>
+          <div class="pack-actions">
+            <button id="applyEdgeAllBtn" class="btn sm primary" title="猫猫=晓伊，大鲸鱼=云希，其它角色=晓晓">✨ 全员换成在线免费</button>
+            <button id="testEdgeBtn" class="btn sm">🔊 试听晓伊</button>
+          </div>
+        </div>
+
+        <!-- Card 2: Pure Local Offline TTS -->
+        <div id="cardLocal" class="set-card">
+          <div class="pack-head">
+            <div class="pack-title">
+              <span>💻 本地离线语音</span>
+              <span class="badge local">🔒 断网可用</span>
+            </div>
+            <div class="pack-meta">CPU 运行 · 零费用</div>
+          </div>
+          <div class="pack-sub">完全在你自己电脑上本地合成，不联网也能说话，内容不出本机。</div>
+          <div class="pros-cons">
+            <ul class="pros">
+              <li>完全免费、零网络依赖</li>
+              <li>隐私纯本地、不占显卡</li>
+              <li>响应快，随时兜底保活</li>
+            </ul>
+            <ul class="cons">
+              <li>音色偏播音，情感略逊在线</li>
+              <li>Piper 需本机语音包，否则自动用系统语音</li>
+            </ul>
+          </div>
+          <div class="inline-picker">
+            <label for="localFallbackSelect">本地音色（也是断网时的自动兜底）</label>
+            <select id="localFallbackSelect"></select>
+          </div>
+          <div id="usageLocal" class="usage-line"></div>
+          <div class="pack-actions">
+            <button id="useLocalBtn" class="btn sm primary">💻 全员换成本地</button>
+            <button id="testLocalBtn" class="btn sm">🔊 试听本地语音</button>
+          </div>
+        </div>
+
+        <!-- Card 3: Optional Cloud Voice Clone (voxd 8767) -->
+        <div id="cardCloud" class="set-card">
+          <div class="pack-head">
+            <div class="pack-title">
+              <span>☁️ 云端声音复刻</span>
+              <span class="badge cloud">可选进阶</span>
+            </div>
+            <div id="voxdMeta" class="pack-meta">端口 8767 · 检测中...</div>
+          </div>
+          <div class="pack-sub">复用本机 SurfCore / voxd（8767）火山声音复刻服务，角色音质最拟真。</div>
+          <div class="pros-cons">
+            <ul class="pros">
+              <li>延迟 0.5~1.1 秒，音质最好</li>
+              <li>不占显卡，支持专属复刻角色</li>
+            </ul>
+            <ul class="cons">
+              <li>按字符计费（服务商收取，与本插件无关）</li>
+              <li>必须联网并自行配置密钥</li>
+            </ul>
+          </div>
+          <div class="honest-note">
+            这不是推销：三种语音方案功能完全对等，选哪个都不影响看屏、听麦与多 AI 协作。不想付费直接选「在线免费语音」或「本地离线语音」即可。
+          </div>
+          <div id="usageCloud" class="usage-line"></div>
+          <details class="volc-box" id="volcBox">
+            <summary>➕ 添加我的复刻音色（填入火山 API）</summary>
+            <div class="field">
+              <label for="volcName">显示名称（随便起，如「我的声音」）</label>
+              <input id="volcName" type="text" placeholder="我的声音" />
+            </div>
+            <div class="field">
+              <label for="volcAppid">AppID</label>
+              <input id="volcAppid" type="text" placeholder="控制台 → 应用管理 → APP ID" />
+            </div>
+            <div class="field">
+              <label for="volcToken">Access Token（只存本机 volc_voices.json，不会显示/外传）</label>
+              <input id="volcToken" type="password" placeholder="控制台 → 应用 → Access Token" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="volcSpeaker">音色 ID（声音复刻完成后得到，形如 S_xxxxxxx）</label>
+              <input id="volcSpeaker" type="text" placeholder="S_xxxxxxxx" />
+            </div>
+            <div class="field">
+              <label for="volcCluster">Cluster（复刻音色默认 volcano_icl，一般不用改）</label>
+              <input id="volcCluster" type="text" value="volcano_icl" />
+            </div>
+            <div class="pack-actions">
+              <button id="volcSaveBtn" class="btn sm primary">💾 保存并试听</button>
+            </div>
+            <div id="volcList" class="volc-list"></div>
+          </details>
+          <div class="pack-actions">
+            <button id="testVoxdBtn" class="btn sm">🔊 试听复刻音色</button>
+            <button id="useVoxdDshBtn" class="btn sm">🐳 设为大鲸鱼音色</button>
+            <a class="btn sm" href="https://console.volcengine.com/speech/new/experience/clone?projectName=default" target="_blank" rel="noopener" style="text-decoration:none;" title="打开火山引擎声音复刻体验页（复刻我的声音）">🔗 去复刻我的声音</a>
+            <a class="btn sm" href="https://console.volcengine.com/speech/service/10036" target="_blank" rel="noopener" style="text-decoration:none;" title="打开火山引擎语音控制台（查看 AppID / Token 与音色 ID）">🔑 控制台</a>
+          </div>
+        </div>
+
+        <!-- Per-Host Voice Assignment -->
+        <div class="set-card">
+          <div class="sec-title">
+            <span>🎭 各角色专属音色</span>
+            <button id="refreshVoicesBtn" class="btn icon" title="刷新可用音色列表">↻</button>
+          </div>
+          <div id="localModeBanner" class="local-mode-banner">
+            🔒 当前锁定为「纯本地离线模式」：下方若选择了在线音色，播报时会自动改用你选的本地兜底音色。
+          </div>
+          <div id="hostVoicesList"></div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Routing, Audio Devices & Companion -->
+      <div id="tabDevice" class="tab-pane">
+        <div class="set-card">
+          <div class="sec-title"><span>🎚️ 对话与陪看行为</span></div>
+          <div class="toggle-row">
+            <label for="calloutToggle">句首喊名字自动切换焦点</label>
+            <input id="calloutToggle" type="checkbox" checked />
+          </div>
+          <div class="toggle-row">
+            <label for="bargeInToggle">耳机开口自动打断播报</label>
+            <input id="bargeInToggle" type="checkbox" checked />
+          </div>
+          <div class="toggle-row">
+            <label for="autoAttachToggle">👁️ 开口时自动附带截屏（默认关闭，较耗额度；说“看一下屏幕”会单次自动截）</label>
+            <input id="autoAttachToggle" type="checkbox" />
+          </div>
+          <div class="toggle-row">
+            <label for="watchToggle">后台画面变化主动提醒（实时陪看，默认关闭）</label>
+            <input id="watchToggle" type="checkbox" />
+          </div>
+          <div class="field">
+            <label for="maxCharsSelect">单次语音播报长度上限</label>
+            <select id="maxCharsSelect">
+              <option value="120">精简（120 字以内，适合快节奏对话）</option>
+              <option value="220" selected>标准（220 字以内，默认推荐）</option>
+              <option value="360">详细（360 字以内，适合讲解说明）</option>
+            </select>
+          </div>
+          <div class="field" style="margin-top:8px;">
+            <label for="vadSilenceSelect">🎙️ 说话停顿断句时间（停顿多久才算说完发送）</label>
+            <select id="vadSilenceSelect">
+              <option value="0.8">0.8 秒（快节奏）</option>
+              <option value="1.5" selected>1.5 秒（默认推荐）</option>
+              <option value="2.5">2.5 秒（长停顿）</option>
+              <option value="custom">自定义秒数...</option>
+            </select>
+            <div id="vadCustomRow" style="display:none;gap:6px;margin-top:6px;align-items:center;">
+              <input id="vadCustomInput" type="number" min="0.3" max="30" step="0.1" placeholder="0.3 ~ 30 秒" style="flex:1;min-width:0;" />
+              <button id="vadCustomApplyBtn" class="btn sm primary">应用</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="set-card">
+          <div class="sec-title">
+            <span>🎧 音频设备路由（耳机 / QQ 虚拟声卡）</span>
+            <button id="refreshDevBtn" class="btn icon" title="刷新设备与音色">↻</button>
+          </div>
+          <div class="field">
+            <label for="inDev">输入设备（麦克风 / QQ 虚拟输入）</label>
+            <select id="inDev"></select>
+          </div>
+          <div class="field">
+            <label for="outDev">输出设备（耳机 / QQ 虚拟输出）</label>
+            <select id="outDev"></select>
+          </div>
+        </div>
+
+        <div class="set-card">
+          <div class="sec-title">
+            <span>🐳 DSH 一键唤醒目标会话</span>
+            <button id="refreshDshBtn" class="btn icon" title="刷新 DSH 会话">↻</button>
+          </div>
+          <div class="field" style="margin-top:2px;">
+            <select id="dshSessionSelect"><option value="">加载 DSH 会话列表...</option></select>
+          </div>
+        </div>
+
+        <div class="set-card">
+          <div class="sec-title">
+            <span>🐟 肥鱼 / 外部桥接目标会话</span>
+            <button id="refreshFeiyuBtn" class="btn icon" title="刷新肥鱼私聊与群聊列表">↻</button>
+          </div>
+          <div class="field" style="margin-top:2px;">
+            <label for="feiyuSessionSelect">目标会话（留空默认主人私聊，也可指定其他私聊或群聊）</label>
+            <select id="feiyuSessionSelect"><option value="">默认（自动匹配主人私聊）</option></select>
+          </div>
+          <div class="field" style="margin-top:6px;">
+            <label for="feiyuBridgeUrlInput">桥接地址（多只肥鱼可配不同端口）</label>
+            <div style="display:flex;gap:6px;margin-top:4px;">
+              <input id="feiyuBridgeUrlInput" type="text" placeholder="http://127.0.0.1:3100" style="flex:1;min-width:0;" />
+              <button id="saveFeiyuBridgeBtn" class="btn sm primary">保存</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="set-card">
+          <div class="sec-title">
+            <span>📁 数据存储位置与空间</span>
+            <button id="refreshStorageBtn" class="btn icon" title="刷新存储占用">↻</button>
+          </div>
+          <div class="field" style="margin-top:4px;">
+            <label for="dataDirInput">数据根目录（留空使用默认目录，改完立即热生效）</label>
+            <div style="display:flex;gap:6px;margin-top:4px;">
+              <input id="dataDirInput" type="text" placeholder="默认：网关安装目录" style="flex:1;min-width:0;" />
+              <button id="saveDataDirBtn" class="btn sm primary">💾 应用</button>
+              <button id="openDataDirBtn" class="btn sm" title="在资源管理器中打开目录">📂</button>
+            </div>
+          </div>
+          <div id="storageList" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;font-size:11px;"></div>
+          <div class="toggle-row" style="margin-top:10px;">
+            <input id="autoCleanToggle" type="checkbox" />
+            <label for="autoCleanToggle">🧹 定时自动清理过期临时文件（仅清图片/抓屏/音频缓存，不动聊天记录；默认关闭）</label>
+          </div>
+          <div class="field" style="margin-top:6px;">
+            <label for="autoCleanDaysSelect">自动清理保留天数（开启上方开关后生效）</label>
+            <select id="autoCleanDaysSelect">
+              <option value="3">保留最近 3 天</option>
+              <option value="7" selected>保留最近 7 天（推荐）</option>
+              <option value="14">保留最近 14 天</option>
+              <option value="30">保留最近 30 天</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="set-card">
+          <div class="sec-title"><span>🔒 本机感官网关信息</span></div>
+          <div id="gwInfoGrid" class="info-grid">
+            <span>监听地址</span><span>127.0.0.1:8780（仅本机）</span>
+            <span>网关版本</span><span id="infoVer">-</span>
+            <span>屏幕捕获</span><span id="infoFrame">-</span>
+            <span>voxd 8767</span><span id="infoVoxd">-</span>
+            <span>底噪门限</span><span id="infoRms">-</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: All Config Parameters Tree -->
+      <div id="tabParams" class="tab-pane">
+        <div class="set-card" style="background:rgba(245,158,11,0.08);border-color:rgba(245,158,11,0.28);font-size:11px;line-height:1.5;color:#fde68a;">
+          这里是全部底层参数树（<code>config.yml</code>）：前面标签页未列出的键也能在这里直接修改。改完点下方「💾 保存全部修改」立即热生效；不确定的键建议先点右上角「📄 配置文件」备份。
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+          <input id="paramSearchInput" type="text" placeholder="🔍 搜索参数名 / 键路径..." style="flex:1;min-width:0;" />
+          <span id="paramCountBadge" style="font-size:11px;color:var(--muted);white-space:nowrap;">0 项</span>
+        </div>
+        <div id="paramTree" style="display:flex;flex-direction:column;gap:6px;"></div>
+        <div style="display:flex;gap:8px;margin-top:10px;position:sticky;bottom:0;background:rgba(15,23,42,0.92);padding:8px 0 2px;border-top:1px solid var(--border);">
+          <button id="saveAllParamsBtn" class="btn sm primary" style="flex:1;">💾 保存全部修改</button>
+          <button id="reloadParamsBtn" class="btn sm">↺ 重新读取</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let health = null;
+let messages = [];
+let voicesCatalog = [];
+let hostsList = [
+  { id: 'antigravity', name: '猫猫', display_name: '哈基米', icon: '🐱', color: '#a78bfa', can_wake: false },
+  { id: 'dsh', name: '大鲸鱼', display_name: '大鲸鱼', icon: '🐳', color: '#38bdf8', can_wake: true },
+  { id: 'feiyu_qq', name: '肥鱼', display_name: '肥鱼 QQ', icon: '🐟', color: '#f472b6', can_wake: false },
+];
+let renderedHostKey = '';
+let renderedVoiceHostKey = '';
+let topmost = true;
+let opacityPct = 92;
+let settingsOpen = false;
+let activeTab = 'voice';
+let flashHintText = '';
+let flashHintUntil = 0;
+let toastTimer = null;
+const wakingTargets = new Set();
+
+function getHostMeta(id) {
+  return hostsList.find((h) => h.id === id) || { id, name: id, display_name: id, icon: '🤖', color: '#34d399', can_wake: false };
+}
+
+function flashHint(msg, ms = 4000) {
+  flashHintText = msg;
+  flashHintUntil = Date.now() + ms;
+  const el = $('liveHint');
+  if (el) {
+    el.className = 'live-hint warn';
+    el.textContent = msg;
+  }
+}
+
+function showSettingsToast(msg, ms = 3500) {
+  const el = $('settingsToast');
+  el.textContent = msg;
+  el.classList.add('show');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+}
+
+function esc(s) {
+  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+function fmtTime(ts) {
+  return new Date(ts || Date.now()).toTimeString().slice(0, 8);
+}
+
+async function api(path, body) {
+  const opt = body !== undefined
+    ? { method: 'POST', headers: { 'Content-Type': 'application/json; charset=utf-8' }, body: JSON.stringify(body) }
+    : { method: 'GET' };
+  const r = await fetch(path, opt);
+  return r.json();
+}
+
+function setSettingsOpen(open) {
+  settingsOpen = open;
+  $('mainView').classList.toggle('hidden', open);
+  $('settingsView').classList.toggle('open', open);
+  $('settingsView').setAttribute('aria-hidden', String(!open));
+  $('settingsBtn').className = open ? 'btn icon pin-on' : 'btn icon';
+  if (open) {
+    void loadVoices();
+    void loadVolc();
+    void loadStorage();
+    void loadDevices();
+    void loadDshSessions();
+    if (health) renderSettingsState(health);
+  }
+}
+
+function setActiveTab(tab) {
+  activeTab = tab;
+  document.querySelectorAll('.seg-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === tab);
+  });
+  $('tabVoice').classList.toggle('active', tab === 'voice');
+  $('tabDevice').classList.toggle('active', tab === 'device');
+  $('tabParams').classList.toggle('active', tab === 'params');
+  if (tab === 'params') renderParamTree();
+}
+
+function buildGroupedVoiceOptions(selectedId) {
+  const groups = {
+    edge: { label: '🌐 在线免费语音 (Edge Neural · 推荐)', items: [] },
+    local: { label: '💻 本地离线语音 (断网可用 · 零费用)', items: [] },
+    cloud: { label: '☁️ 火山云端复刻 (voxd 8767)', items: [] },
+  };
+  for (const v of voicesCatalog) {
+    if (v.kind === 'local') groups.local.items.push(v);
+    else if (v.engine === 'edge') groups.edge.items.push(v);
+    else groups.cloud.items.push(v);
+  }
+  const sections = [];
+  for (const g of [groups.edge, groups.local, groups.cloud]) {
+    if (!g.items.length) continue;
+    const opts = g.items
+      .map((v) => `<option value="${esc(v.id)}"${v.id === selectedId ? ' selected' : ''}>${esc(v.label)}</option>`)
+      .join('');
+    sections.push(`<optgroup label="${esc(g.label)}">${opts}</optgroup>`);
+  }
+  if (!sections.length && selectedId) {
+    return `<option value="${esc(selectedId)}" selected>${esc(selectedId)}</option>`;
+  }
+  return sections.join('');
+}
+
+function renderHostVoices() {
+  const container = $('hostVoicesList');
+  const vm = health?.config?.tts_voice_by_source || {};
+  const fallbackMap = {
+    antigravity: 'edge:zh-CN-XiaoyiNeural',
+    dsh: 'voxd:age12-cloud',
+    feiyu_qq: 'voxd:age12-cloud',
+  };
+  const key = hostsList.map((h) => h.id).join('|') + '::' + voicesCatalog.map((v) => v.id).join(',');
+  if (key !== renderedVoiceHostKey) {
+    renderedVoiceHostKey = key;
+    container.innerHTML = hostsList.map((h) => {
+      const cur = vm[h.id] || fallbackMap[h.id] || 'edge:zh-CN-XiaoyiNeural';
+      return `
+        <div class="host-voice-row" data-vh="${esc(h.id)}">
+          <div class="host-voice-name" title="${esc(h.display_name || h.name)}">${esc(h.icon)} ${esc(h.name)}</div>
+          <select data-voice-select="${esc(h.id)}">${buildGroupedVoiceOptions(cur)}</select>
+          <button class="btn icon" data-voice-test="${esc(h.id)}" title="试听${esc(h.name)}音色">🔊</button>
+        </div>
+      `;
+    }).join('');
+
+    container.querySelectorAll('[data-voice-select]').forEach((sel) => {
+      sel.addEventListener('change', (e) => {
+        void saveVoice(e.currentTarget.dataset.voiceSelect, e.currentTarget.value);
+      });
+    });
+    container.querySelectorAll('[data-voice-test]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        const hid = e.currentTarget.dataset.voiceTest;
+        const sel = container.querySelector(`[data-voice-select="${hid}"]`);
+        const vId = sel?.value || 'edge:zh-CN-XiaoyiNeural';
+        const meta = getHostMeta(hid);
+        const sample = hid === 'antigravity'
+          ? '主人你好呀，这是猫猫的新声音，好不好听喵？'
+          : (hid === 'dsh' ? '老板你好，这是大鲸鱼的声音，和猫猫完全区分开了。' : `你好，这是${meta.name}的测试语音。`);
+        void auditionVoice(vId, sample);
+      });
+    });
+  } else {
+    hostsList.forEach((h) => {
+      const sel = container.querySelector(`[data-voice-select="${h.id}"]`);
+      const cur = vm[h.id] || fallbackMap[h.id];
+      if (sel && cur && sel.value !== cur) sel.value = cur;
+    });
+  }
+}
+
+function renderSettingsState(h) {
+  if (!h) return;
+  const cfg = h.config || {};
+  const mode = (cfg.tts_mode || 'online').toLowerCase() === 'local' ? 'local' : 'online';
+  const voxdOk = Boolean(h.voxd_ok);
+
+  const vmap = cfg.tts_voice_by_source || {};
+  const localFbId = cfg.tts_local_fallback || 'voxd:huayan';
+  const kindOf = (vid) => {
+    if (mode === 'local') {
+      const v = voicesCatalog.find((x) => x.id === vid);
+      if (!v || v.kind !== 'local') return 'local';
+    }
+    if (String(vid).startsWith('edge:')) return 'online';
+    const v = voicesCatalog.find((x) => x.id === vid);
+    if (v && v.kind === 'local') return 'local';
+    if (String(vid).startsWith('sapi:')) return 'local';
+    return 'cloud';
+  };
+  const users = { online: [], local: [], cloud: [] };
+  hostsList.forEach((hh) => {
+    const vid = vmap[hh.id];
+    if (!vid) return;
+    users[kindOf(vid)].push(`${hh.icon}${hh.name}`);
+  });
+  const paintUsage = (elId, cardId, arr) => {
+    const el = $(elId);
+    if (arr.length) {
+      el.className = 'usage-line on';
+      el.textContent = `✓ 正在使用：${arr.join('、')}`;
+    } else {
+      el.className = 'usage-line';
+      el.textContent = '暂无角色使用（可在下方「各角色专属音色」单独指定）';
+    }
+    $(cardId).classList.toggle('selected', arr.length > 0);
+  };
+  paintUsage('usageOnline', 'cardOnline', users.online);
+  paintUsage('usageLocal', 'cardLocal', users.local);
+  paintUsage('usageCloud', 'cardCloud', users.cloud);
+  $('localModeBanner').classList.toggle('show', mode === 'local');
+  if (mode === 'local' && !window.__ttsModeMigrated) {
+    window.__ttsModeMigrated = true;
+    api('/config', { tts_mode: 'online' }).catch(() => {});
+  }
+  void localFbId;
+
+  const voxdMeta = $('voxdMeta');
+  voxdMeta.innerHTML = voxdOk
+    ? '端口 8767 · <span class="run-on">● 运行中</span>'
+    : '端口 8767 · 未启动';
+  $('testVoxdBtn').disabled = !voxdOk;
+  $('useVoxdDshBtn').disabled = !voxdOk;
+
+  const localFb = cfg.tts_local_fallback || 'voxd:huayan';
+  if ($('localFallbackSelect').options.length > 0) {
+    $('localFallbackSelect').value = localFb;
+  }
+
+  const maxChars = String(cfg.tts_max_chars || 220);
+  if ([...$('maxCharsSelect').options].some((o) => o.value === maxChars)) {
+    $('maxCharsSelect').value = maxChars;
+  }
+  const vadSil = Number(cfg.vad_min_silence ?? 1.5);
+  const vadPreset = ['0.8', '1.5', '2.5'].find((v) => Math.abs(Number(v) - vadSil) < 0.01);
+  if (vadPreset) {
+    $('vadSilenceSelect').value = vadPreset;
+    if (document.activeElement !== $('vadCustomInput')) $('vadCustomRow').style.display = 'none';
+  } else {
+    $('vadSilenceSelect').value = 'custom';
+    $('vadCustomRow').style.display = 'flex';
+    if (document.activeElement !== $('vadCustomInput')) $('vadCustomInput').value = String(vadSil);
+  }
+
+  $('infoVer').textContent = `v${h.version || '?'} (PID ${h.pid || '-'})`;
+  $('infoFrame').textContent = h.frame_ok ? '✅ 正常（桌面会话）' : '⚠️ 受限（请用桌面快捷方式重启）';
+  $('infoVoxd').textContent = voxdOk ? '● 运行中' : '○ 未启动（不影响免费在线与系统本地语音）';
+  $('infoRms').textContent = `${cfg.rms_floor ?? 0.042}`;
+
+  renderHostVoices();
+}
+
+function renderChat() {
+  const list = $('chatList');
+  if (!messages.length) {
+    list.innerHTML = '<div class="empty">独立跨宿主语音陪看浮窗已就绪。<br/>🐱 哈基米、🐳 大鲸鱼共享这一条气泡流，句首喊名字即可切换对话对象。<br/>点右上角 ⚙️ 可对比并选择「在线免费语音」或「本地离线语音」。</div>';
+    return;
+  }
+  const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 70;
+  list.innerHTML = messages.map((m) => {
+    if (m.role === 'system') {
+      return `<div class="row" style="justify-content:center;"><div style="font-size:11px;color:#fcd34d;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.38);border-radius:999px;padding:4px 10px;max-width:92%;text-align:center;">${esc(m.text)} · ${fmtTime(m.ts)}</div></div>`;
+    }
+    if (m.role === 'user') {
+      const icon = m.kind === 'voice' ? '🎤' : '⌨️';
+      let dest = '';
+      if (m.broadcast) {
+        dest = '→ 全员';
+      } else if (Array.isArray(m.targets)) {
+        if (m.targets.length === 0) {
+          dest = '🔇 未发送';
+        } else {
+          dest = '→ ' + m.targets.map((tid) => getHostMeta(tid).icon).join('+');
+        }
+      } else {
+        const destMeta = getHostMeta(m.target || 'antigravity');
+        dest = `→ ${destMeta.icon}`;
+      }
+      const imgsHtml = Array.isArray(m.images) && m.images.length
+        ? `<div class="bubble-imgs">${m.images.map((im) => `<a href="${esc(im.url)}" target="_blank" rel="noopener" title="${esc(im.name || '查看大图')}"><img src="${esc(im.url)}" alt="${esc(im.name || 'image')}" /></a>`).join('')}</div>`
+        : '';
+      return `<div class="row user"><div class="bubble"><div class="bubble-text">${esc(m.text)}</div>${imgsHtml}<div class="bubble-meta">${icon} ${esc(dest)} · ${fmtTime(m.ts)}</div></div></div>`;
+    }
+    const src = m.source || 'antigravity';
+    const meta = getHostMeta(src);
+    const cls = src === 'dsh' ? 'src-dsh' : (src === 'antigravity' ? 'src-antigravity' : 'src-other');
+    const customStyle = cls === 'src-other' && meta.color ? ` style="border-color:${esc(meta.color)}55;background:${esc(meta.color)}22;"` : '';
+    const tagStyle = cls === 'src-other' && meta.color ? ` style="color:${esc(meta.color)};"` : '';
+    const label = `${meta.icon} ${meta.display_name || meta.name}`;
+    const badge = m.kind === 'spoken' ? '🔊' : '💬';
+    return `<div class="row assistant ${cls}"><div class="bubble"${customStyle}><div class="speaker-tag"${tagStyle}>${esc(label)}</div><div class="bubble-text">${esc(m.text)}</div><div class="bubble-meta">${badge} ${fmtTime(m.ts)}</div></div></div>`;
+  }).join('');
+  if (nearBottom || messages.length <= 4) list.scrollTop = list.scrollHeight;
+}
+
+const prevOnlineSet = new Set();
+const manualStopTargets = new Set();
+const timedOutTargets = new Set();
+let hasSeenOnlineSnapshot = false;
+
+function pushLocalSystemNotice(text) {
+  messages.push({
+    msg_seq: -Date.now(),
+    role: 'system',
+    text,
+    ts: Date.now(),
+  });
+  if (messages.length > 150) messages.shift();
+  renderChat();
+}
+
+function renderHealth(h) {
+  if (!h) return;
+  health = h;
+  const cfg = h.config || {};
+  const modeTag = (cfg.tts_mode || 'online') === 'local' ? '💻纯本地语音' : '🌐在线语音';
+  const dot = $('gwDot');
+  dot.className = h.speech_active ? 'dot speaking' : (h.mic_running ? 'dot live' : 'dot online');
+  const tags = [
+    `v${h.version || '?'}`,
+    h.frame_ok ? '看屏OK' : '看屏受限',
+    modeTag,
+  ];
+  if (h.barge_in_count > 0) tags.push(`打断×${h.barge_in_count}`);
+  $('gwSub').textContent = tags.join(' · ');
+
+  const micBtn = $('micBtn');
+  micBtn.className = h.mic_running ? (h.speech_active ? 'btn mic-on pulsing' : 'btn mic-on') : 'btn mic-off';
+  micBtn.textContent = h.mic_running ? '⏹ 关闭麦克风' : '🎤 开启麦克风';
+
+  const stopBtn = $('stopTtsBtn');
+  stopBtn.disabled = !h.tts_speaking;
+  stopBtn.className = h.tts_speaking ? 'btn warn' : 'btn';
+
+  if (Array.isArray(h.hosts) && h.hosts.length > 0) {
+    hostsList = h.hosts;
+  }
+
+  const activeTargets = Array.isArray(cfg.active_targets)
+    ? cfg.active_targets.filter(Boolean)
+    : (cfg.active_target ? [cfg.active_target] : []);
+  const activeSet = new Set(activeTargets);
+  const onlineSet = new Set(h.online_targets || []);
+  const waitersMap = h.waiters_by_target || {};
+  const isOnline = (t) => onlineSet.has(t) || onlineSet.has('all');
+  const isWaitingNow = (t) => (waitersMap[t] || 0) > 0 || (waitersMap['all'] || 0) > 0;
+
+  const hKey = hostsList.map((x) => `${x.id}:${x.name}:${x.icon}`).join('|');
+  const bar = $('pillsBar');
+  if (hKey !== renderedHostKey) {
+    renderedHostKey = hKey;
+    bar.innerHTML = hostsList.map((x) => `
+      <div class="pill-group" data-host="${esc(x.id)}">
+        <button class="dot-btn" data-dot-target="${esc(x.id)}"><span class="mini-dot"></span></button>
+        <button class="pill" data-focus-target="${esc(x.id)}">${esc(x.icon)} ${esc(x.name)}</button>
+      </div>
+    `).join('');
+
+    bar.querySelectorAll('[data-focus-target]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        const clicked = e.currentTarget.dataset.focusTarget;
+        const curCfg = health?.config || {};
+        const cur = Array.isArray(curCfg.active_targets)
+          ? [...curCfg.active_targets.filter(Boolean)]
+          : (curCfg.active_target ? [curCfg.active_target] : []);
+        const idx = cur.indexOf(clicked);
+        if (idx >= 0) cur.splice(idx, 1);
+        else cur.push(clicked);
+        await api('/config', { active_targets: cur });
+        api('/health').then(renderHealth).catch(() => {});
+      });
+    });
+
+    const dotCooldownUntil = new Map();
+    bar.querySelectorAll('[data-dot-target]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const t = e.currentTarget.dataset.dotTarget;
+        const now = Date.now();
+        const until = dotCooldownUntil.get(t) || 0;
+        if (now < until) {
+          flashHint(`请稍候 ${Math.ceil((until - now) / 1000)} 秒再点，防止重复触发...`, 1800);
+          return;
+        }
+        const oSet = new Set(health?.online_targets || []);
+        const on = oSet.has(t) || oSet.has('all');
+        const meta = getHostMeta(t);
+        if (on) {
+          dotCooldownUntil.set(t, now + 2500);
+          manualStopTargets.add(t);
+          setTimeout(() => manualStopTargets.delete(t), 10000);
+          flashHint(`正在让${meta.name}下麦...`, 2500);
+          await api('/chat/stop_loop', { target: t, reason: 'dot_toggle_off' });
+          api('/health').then(renderHealth).catch(() => {});
+          return;
+        }
+        dotCooldownUntil.set(t, now + 6000);
+        wakingTargets.add(t);
+        if (health) renderHealth(health);
+        flashHint(`⚡ 正在叫醒${meta.name}上麦...`, 6000);
+        try {
+          const res = await api('/host/wake', { target: t });
+          if (res?.ok) {
+            flashHint(`⚡ 已通知${meta.name}上线，等待亮绿灯...`, 5000);
+          } else {
+            wakingTargets.delete(t);
+            flashHint(res?.hint || res?.error || `无法自动叫醒${meta.name}`, 5000);
+          }
+        } catch (err) {
+          wakingTargets.delete(t);
+          flashHint(`叫醒失败: ${err?.message || err}`, 4000);
+        }
+        api('/health').then(renderHealth).catch(() => {});
+      });
+    });
+  }
+
+  const curOnlineIds = new Set(hostsList.map((x) => x.id).filter((id) => isOnline(id)));
+  if (hasSeenOnlineSnapshot) {
+    for (const oldId of prevOnlineSet) {
+      if (!curOnlineIds.has(oldId) && !manualStopTargets.has(oldId)) {
+        const meta = getHostMeta(oldId);
+        timedOutTargets.add(oldId);
+        const notice = `⚠️ ${meta.name} 已超过 3 分钟未响应（黄灯转灰），可能已断线或卡住，请检查窗口`;
+        flashHint(notice, 12000);
+        pushLocalSystemNotice(notice);
+      }
+    }
+    for (const id of curOnlineIds) {
+      if (timedOutTargets.has(id)) {
+        timedOutTargets.delete(id);
+        const meta = getHostMeta(id);
+        flashHint(`✅ ${meta.name} 已恢复在线`, 3500);
+      }
+    }
+  }
+  prevOnlineSet.clear();
+  for (const id of curOnlineIds) prevOnlineSet.add(id);
+  hasSeenOnlineSnapshot = true;
+
+  bar.querySelectorAll('.pill-group').forEach((grp) => {
+    const id = grp.dataset.host;
+    const meta = getHostMeta(id);
+    const active = activeSet.has(id);
+    grp.className = 'pill-group' + (active ? (id === 'antigravity' ? ' active-agy' : id === 'dsh' ? ' active-dsh' : id === 'feiyu_qq' ? ' active-qq' : '') : '');
+    if (active && id !== 'antigravity' && id !== 'dsh' && id !== 'feiyu_qq') {
+      grp.style.background = `${meta.color || '#34d399'}44`;
+    } else if (!active) {
+      grp.style.background = '';
+    }
+    const pillBtn = grp.querySelector('.pill');
+    if (pillBtn) {
+      pillBtn.title = active
+        ? `当前已选中${meta.name}接收你的发言（再点一次取消选中）`
+        : `点击选中${meta.name}接收你的发言（支持多选）`;
+    }
+    const dotEl = grp.querySelector('.mini-dot');
+    const dotBtn = grp.querySelector('.dot-btn');
+    const on = isOnline(id);
+    const waiting = isWaitingNow(id);
+    if (on && waiting) {
+      wakingTargets.delete(id);
+      dotEl.className = 'mini-dot on';
+      dotBtn.title = `${meta.name}在麦监听中（点击单独下麦）`;
+    } else if (on && !waiting) {
+      wakingTargets.delete(id);
+      dotEl.className = 'mini-dot busy';
+      dotBtn.title = `${meta.name}写代码/思考中（点击单独下麦）`;
+    } else {
+      dotEl.className = wakingTargets.has(id) ? 'mini-dot waking' : 'mini-dot';
+      dotBtn.title = meta.can_wake ? `${meta.name}未上麦（点击一键叫醒上线）` : `${meta.name}未上麦（点击查看上线提示）`;
+    }
+  });
+
+  const activeNames = activeTargets.map((tid) => getHostMeta(tid).name || tid);
+  const tgtLabel = activeNames.join(' + ');
+  const hintEl = $('liveHint');
+  if (Date.now() < flashHintUntil && flashHintText) {
+    hintEl.className = 'live-hint warn';
+    hintEl.textContent = flashHintText;
+  } else {
+    hintEl.className = 'live-hint';
+    if (h.speech_active) {
+      hintEl.textContent = activeTargets.length ? '🎙️ 正在聆听...' : '🎙️ 正在聆听（未选接收角色）...';
+    } else if (h.tts_speaking) {
+      hintEl.textContent = `🔊 ${tgtLabel || '语音'}播报中（开口即打断）`;
+    } else if (activeTargets.length === 0) {
+      hintEl.className = 'live-hint warn';
+      hintEl.textContent = '🔇 未选中接收角色（点击上方角色开启）';
+    } else {
+      const offlineSelected = activeTargets.filter((tid) => !isOnline(tid));
+      const waitingSelected = activeTargets.filter((tid) => isWaitingNow(tid));
+      const busySelected = activeTargets.filter((tid) => isOnline(tid) && !isWaitingNow(tid));
+      if (offlineSelected.length === activeTargets.length) {
+        hintEl.className = 'live-hint warn';
+        hintEl.textContent = `⚠️ ${tgtLabel}未上麦（点左灯上线）`;
+      } else if (busySelected.length > 0 && waitingSelected.length === 0) {
+        const busyNames = busySelected.map((tid) => getHostMeta(tid).name || tid).join(' + ');
+        hintEl.className = 'live-hint thinking';
+        hintEl.textContent = `🟡 ${busyNames}写代码/思考中...`;
+      } else if (offlineSelected.length > 0) {
+        const offNames = offlineSelected.map((tid) => getHostMeta(tid).name || tid).join('/');
+        hintEl.textContent = `✨ ${tgtLabel}（${offNames}未上麦）`;
+      } else if (waitingSelected.length > 0 || h.loop_active) {
+        hintEl.textContent = `✨ ${tgtLabel}在麦监听中`;
+      } else {
+        hintEl.textContent = '待机中';
+      }
+    }
+  }
+  $('calloutToggle').checked = cfg.callout_routing !== false;
+  $('bargeInToggle').checked = cfg.barge_in !== false;
+  $('watchToggle').checked = Boolean(h.watch_running && cfg.watch_active_notify);
+  $('autoAttachToggle').checked = Boolean(cfg.auto_attach_screen);
+  renderSettingsState(h);
+}
+
+async function loadVoices() {
+  try {
+    const d = await api('/tts/voices');
+    voicesCatalog = d.voices || [];
+    const localVoices = voicesCatalog.filter((v) => v.kind === 'local');
+    const fbSel = d.tts_local_fallback || health?.config?.tts_local_fallback || 'voxd:huayan';
+    $('localFallbackSelect').innerHTML = localVoices
+      .map((v) => `<option value="${esc(v.id)}"${v.id === fbSel ? ' selected' : ''}>${esc(v.label)}</option>`)
+      .join('');
+    renderedVoiceHostKey = '';
+    renderHostVoices();
+    if (health) renderSettingsState(health);
+  } catch {}
+}
+
+async function loadDshSessions() {
+  const sel = $('dshSessionSelect');
+  try {
+    const d = await api('/host/dsh/sessions');
+    const list = d.sessions || [];
+    const selected = d.selected || health?.config?.dsh_session_id || '';
+    if (!list.length) {
+      sel.innerHTML = `<option value="${esc(selected)}">未检测到 DSH 会话（当前: ${esc(selected.slice(0, 16) || '默认')}）</option>`;
+      return;
+    }
+    sel.innerHTML = list
+      .map((s) => {
+        const pick = s.sessionId === selected ? ' selected' : '';
+        const runTag = s.running ? ' [运行中]' : '';
+        return `<option value="${esc(s.sessionId)}"${pick}>${esc(s.title)}${runTag} (${esc(s.sessionId.slice(0, 14))})</option>`;
+      })
+      .join('');
+  } catch {
+    sel.innerHTML = '<option value="">刷新 DSH 会话失败</option>';
+  }
+}
+
+async function loadDevices() {
+  try {
+    const d = await api('/devices');
+    const build = (arr, sel, defId) =>
+      [`<option value="">系统默认 (#${defId ?? '-'})</option>`]
+        .concat((arr || []).map((x) => `<option value="${x.id}"${sel === x.id ? ' selected' : ''}>[${x.id}] ${esc(x.name)} (${esc(x.hostapi)})</option>`))
+        .join('');
+    $('inDev').innerHTML = build(d.inputs, d.selected_input, d.default_input);
+    $('outDev').innerHTML = build(d.outputs, d.selected_output, d.default_output);
+  } catch {}
+}
+
+let sseSource = null;
+let sseReconnectTimer = null;
+let sseNeedsSync = false;
+let lastGatewayPid = null;
+
+async function syncChatHistory() {
+  try {
+    const hist = await api('/chat/history?limit=100');
+    messages = hist.messages || [];
+    renderChat();
+  } catch {}
+}
+
+async function refreshSnapshot() {
+  try {
+    const [h, hist] = await Promise.all([api('/health'), api('/chat/history?limit=100')]);
+    lastGatewayPid = h.pid ?? lastGatewayPid;
+    renderHealth(h);
+    messages = hist.messages || [];
+    renderChat();
+  } catch {
+    $('gwDot').className = 'dot offline';
+    $('gwSub').textContent = '无法连接 127.0.0.1:8780';
+  }
+}
+
+function scheduleSSEReconnect() {
+  if (sseReconnectTimer) return;
+  sseReconnectTimer = setTimeout(() => {
+    sseReconnectTimer = null;
+    connectSSE();
+  }, 1500);
+}
+
+function connectSSE() {
+  if (sseSource) {
+    try { sseSource.close(); } catch {}
+    sseSource = null;
+  }
+  const es = new EventSource('/events');
+  sseSource = es;
+  es.addEventListener('hello', (e) => {
+    try {
+      const h = JSON.parse(e.data).health;
+      const pidChanged = lastGatewayPid !== null && h?.pid && h.pid !== lastGatewayPid;
+      if (h?.pid) lastGatewayPid = h.pid;
+      renderHealth(h);
+      if (sseNeedsSync || pidChanged) {
+        sseNeedsSync = false;
+        void syncChatHistory();
+        void loadVoices();
+      }
+    } catch {}
+  });
+  es.addEventListener('chat_msg', (e) => {
+    try {
+      const msg = JSON.parse(e.data).message;
+      if (msg && !messages.some((x) => x.msg_seq === msg.msg_seq)) {
+        messages.push(msg);
+        if (messages.length > 150) messages.shift();
+        renderChat();
+      }
+    } catch {}
+  });
+  es.addEventListener('chat_cleared', () => {
+    messages = [];
+    renderChat();
+  });
+  for (const evName of ['mic_state', 'vad', 'tts_start', 'tts_end', 'barge_in', 'focus_switched', 'config', 'loop_state', 'watch_state', 'hosts_updated']) {
+    es.addEventListener(evName, () => {
+      api('/health').then(renderHealth).catch(() => {});
+    });
+  }
+  es.onerror = () => {
+    $('gwDot').className = 'dot offline';
+    sseNeedsSync = true;
+    try { es.close(); } catch {}
+    if (sseSource === es) sseSource = null;
+    scheduleSSEReconnect();
+  };
+}
+
+let pendingImages = [];
+
+function renderPendingImages() {
+  const box = $('pendingImgs');
+  if (!pendingImages.length) {
+    box.className = 'pending-imgs';
+    box.innerHTML = '';
+    return;
+  }
+  box.className = 'pending-imgs show';
+  box.innerHTML = pendingImages.map((im, idx) => `
+    <div class="pending-img" title="${esc(im.name || '图片')}">
+      <img src="${im.dataUrl}" alt="preview" />
+      <button class="rm-img" data-rm-img="${idx}" title="移除">✕</button>
+    </div>
+  `).join('');
+  box.querySelectorAll('[data-rm-img]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const i = Number(btn.dataset.rmImg);
+      if (Number.isFinite(i)) {
+        pendingImages.splice(i, 1);
+        renderPendingImages();
+      }
+    });
+  });
+}
+
+function addImageFiles(fileList) {
+  const files = [...(fileList || [])].filter((f) => f && /^image\//i.test(f.type || ''));
+  if (!files.length) return;
+  const remain = Math.max(0, 4 - pendingImages.length);
+  if (remain <= 0) {
+    flashHint('单次最多附带 4 张图片', 2500);
+    return;
+  }
+  for (const file of files.slice(0, remain)) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      if (!dataUrl.startsWith('data:image/')) return;
+      pendingImages.push({
+        dataUrl,
+        mime_type: file.type || 'image/png',
+        name: file.name || `paste_${Date.now()}.png`,
+      });
+      renderPendingImages();
+    };
+    reader.readAsDataURL(file);
+  }
+}
+
+$('imgPickBtn').addEventListener('click', () => $('imgFileInput').click());
+$('imgFileInput').addEventListener('change', (e) => {
+  addImageFiles(e.target.files);
+  e.target.value = '';
+});
+document.addEventListener('paste', (e) => {
+  const items = e.clipboardData?.items;
+  if (!items) return;
+  const imgs = [];
+  for (const it of items) {
+    if (it.kind === 'file' && /^image\//i.test(it.type || '')) {
+      const f = it.getAsFile();
+      if (f) imgs.push(f);
+    }
+  }
+  if (imgs.length) {
+    addImageFiles(imgs);
+    flashHint(`🖼️ 已粘贴 ${imgs.length} 张图片，按回车或点发送即可`, 3000);
+  }
+});
+document.addEventListener('dragover', (e) => {
+  if ([...(e.dataTransfer?.types || [])].includes('Files')) {
+    e.preventDefault();
+    document.body.classList.add('drag-over');
+  }
+});
+document.addEventListener('dragleave', (e) => {
+  if (!e.relatedTarget) document.body.classList.remove('drag-over');
+});
+document.addEventListener('drop', (e) => {
+  document.body.classList.remove('drag-over');
+  if (e.dataTransfer?.files?.length) {
+    e.preventDefault();
+    addImageFiles(e.dataTransfer.files);
+  }
+});
+
+async function sendText() {
+  const inp = $('chatInput');
+  const text = inp.value.trim();
+  if (!text && !pendingImages.length) return;
+  inp.value = '';
+  const toUpload = [...pendingImages];
+  pendingImages = [];
+  renderPendingImages();
+  const uploaded = [];
+  for (const im of toUpload) {
+    try {
+      const res = await api('/chat/upload', {
+        image_base64: im.dataUrl,
+        mime_type: im.mime_type,
+        filename: im.name,
+      });
+      if (res?.ok) {
+        uploaded.push({
+          path: res.path,
+          url: res.url,
+          mime_type: res.mime_type,
+          name: res.name,
+        });
+      }
+    } catch (err) {
+      flashHint(`图片上传失败: ${err?.message || err}`, 3500);
+    }
+  }
+  if (!text && !uploaded.length) return;
+  await api('/chat/send', { role: 'user', kind: 'text', text, images: uploaded });
+}
+
+async function applyWinStyle() {
+  try {
+    await api('/window/style', { topmost, opacity: opacityPct / 100 });
+  } catch {}
+}
+
+async function setTtsMode(mode) {
+  await api('/config', { tts_mode: mode });
+  const msg = mode === 'local'
+    ? '✅ 已切换为「纯本地离线语音模式」（断网可用、零费用）'
+    : '✅ 已切换为「在线语音模式」（免费神经网络优先，断网自动兜底）';
+  showSettingsToast(msg, 3500);
+  flashHint(msg, 3000);
+  api('/health').then(renderHealth).catch(() => {});
+}
+
+async function saveVoice(hostId, voiceId) {
+  const vm = { ...(health?.config?.tts_voice_by_source || {}) };
+  vm[hostId] = voiceId;
+  await api('/config', { tts_voice_by_source: vm });
+  const msg = `✅ 已更新 ${getHostMeta(hostId).name} 音色`;
+  showSettingsToast(msg, 2500);
+  flashHint(msg, 2500);
+  api('/health').then(renderHealth).catch(() => {});
+}
+
+async function auditionVoice(voiceId, sampleText) {
+  showSettingsToast(`🔊 正在合成试听（${voiceId}）...`, 5000);
+  try {
+    const res = await api('/tts', {
+      text: sampleText,
+      character: voiceId,
+      record_chat: false,
+      source: 'ui_test',
+      preview: true,
+    });
+    if (res?.ok) {
+      const used = res.voice || voiceId;
+      if (used !== voiceId && (health?.config?.tts_mode || 'online') === 'local') {
+        showSettingsToast(`🔒 当前锁定纯本地模式，已用 ${used} 播报；切回「在线语音」即可试听在线音色`, 4500);
+      } else {
+        showSettingsToast(`🔊 正在试听 ${used}（合成 ${res.synth_ms ?? 0}ms）`, 3500);
+      }
+    } else {
+      showSettingsToast(`⚠️ 试听失败：${res?.error || '未知错误'}`, 4000);
+    }
+  } catch (err) {
+    showSettingsToast(`⚠️ 试听请求异常：${err?.message || err}`, 4000);
+  }
+}
+
+// Header & Settings navigation
+$('reloadWinBtn').addEventListener('click', () => location.reload());
+$('openConfigBtn').addEventListener('click', async () => {
+  const res = await api('/storage/open', { kind: 'config' });
+  if (res?.ok) {
+    showSettingsToast(`📄 已打开配置文件：${res.path || 'config.json'}`, 2600);
+  } else {
+    showSettingsToast(`⚠️ 打开失败（可能需要先重启感官网关）：${res?.error || ''}`, 3500);
+  }
+});
+
+const PARAM_LABELS = {
+  active_target: '当前单选焦点（兼容字段）',
+  active_targets: '当前多选接收角色列表',
+  callout_routing: '句首喊名字自动切换焦点',
+  dsh_session_id: 'DSH 一键唤醒目标会话 ID',
+  feiyu_bridge_url: '肥鱼 / SurfCore 外部桥接地址',
+  feiyu_session_key: '肥鱼目标会话（空=默认私聊，可填 private:QQ / group:群号）',
+  feiyu_surfcore_dir: 'SurfCore 安装目录（空=自动探测）',
+  online_grace_sec: '黄灯思考/写代码在线宽限时间（秒）',
+  barge_in: '开口说话立即打断播报',
+  barge_in_frames: '打断触发连续语音帧数（1帧≈32ms）',
+  input_device: '音频输入设备 ID（空为默认）',
+  output_device: '音频输出设备 ID（空为默认）',
+  vad_min_silence: '说话停顿断句时间（秒）',
+  vad_min_speech: '最短有效语音时长（秒）',
+  rms_floor: '麦克风底噪过滤门限',
+  auto_sleep_sec: '连续静默自动休眠时间（秒，0 为不休眠）',
+  tts_endpoint: '本机 voxd 语音服务端点',
+  tts_mode: '语音模式（online / local）',
+  tts_character: '默认语音角色',
+  tts_local_fallback: '断网离线兜底音色',
+  tts_voice_by_source: '各角色专属音色映射',
+  tts_sr: '语音输出采样率 (Hz)',
+  tts_max_chars: '单次朗读最大字数',
+  watch_interval_sec: '后台画面检测间隔（秒）',
+  watch_threshold: '画面变化灵敏度阈值',
+  watch_cooldown_sec: '主动提醒冷却时间（秒）',
+  watch_active_notify: '后台画面变化主动提醒',
+  auto_attach_screen: '开口时自动附带截屏',
+  frame_default_width: '默认抓屏缩放宽度（像素）',
+  frame_default_quality: '默认抓屏 JPEG 质量（1~95）',
+  upload_max_dim: '上传图片自动压缩最长边（像素）',
+  upload_jpeg_quality: '上传图片压缩 JPEG 质量（30~95）',
+  upload_compress_threshold_kb: '触发自动压图体积阈值（KB）',
+  window_default_topmost: '浮窗默认始终置顶',
+  window_default_opacity: '浮窗默认不透明度（0.35~1.0）',
+  close_window_shutdown_gateway: '点浮窗右上角 × 自动关闭网关',
+  chat_display_max_chars: '单条气泡最大显示字数',
+  data_dir: '自定义数据存储根目录',
+  auto_clean_enabled: '定时自动清理过期临时文件',
+  auto_clean_days: '自动清理保留天数',
+};
+
+function classifyParamGroup(k) {
+  if (/^(active_target|callout_routing|dsh_session_id|feiyu_|online_grace_)/.test(k)) return 'routing';
+  if (/^tts_/.test(k)) return 'tts';
+  if (/^(barge_in|input_device|output_device|vad_|rms_|auto_sleep_)/.test(k)) return 'mic';
+  if (/^(watch_|auto_attach_screen|frame_)/.test(k)) return 'watch';
+  if (/^(window_|close_window_|chat_|upload_)/.test(k)) return 'ui';
+  if (/^(data_dir|auto_clean_)/.test(k)) return 'storage';
+  return 'other';
+}
+
+const PARAM_GROUPS = [
+  { id: 'routing', title: '🎯 路由与唤醒' },
+  { id: 'mic', title: '🎤 麦克风与 VAD 断句' },
+  { id: 'tts', title: '🔊 语音合成 (TTS)' },
+  { id: 'watch', title: '👁️ 屏幕与陪看' },
+  { id: 'ui', title: '🪟 浮窗与图片上传' },
+  { id: 'storage', title: '📁 数据存储与清理' },
+  { id: 'other', title: '📦 其他参数' },
+];
+
+function renderParamTree() {
+  const cfg = health?.config || {};
+  const q = ($('paramSearchInput').value || '').trim().toLowerCase();
+  const keys = Object.keys(cfg).sort();
+  const buckets = new Map(PARAM_GROUPS.map((g) => [g.id, []]));
+  let totalMatched = 0;
+
+  for (const k of keys) {
+    const label = PARAM_LABELS[k] || k;
+    if (q && !k.toLowerCase().includes(q) && !label.toLowerCase().includes(q)) continue;
+    buckets.get(classifyParamGroup(k)).push({ key: k, label, val: cfg[k] });
+    totalMatched += 1;
+  }
+  $('paramCountBadge').textContent = `${totalMatched} 项`;
+
+  const tree = $('paramTree');
+  const html = PARAM_GROUPS.map((g) => {
+    const items = buckets.get(g.id) || [];
+    if (!items.length) return '';
+    const openAttr = q || g.id === 'mic' || g.id === 'routing' ? ' open' : '';
+    const rows = items.map(({ key, label, val }) => {
+      const t = val === null ? 'nullable' : (typeof val === 'boolean' ? 'boolean' : (typeof val === 'number' ? 'number' : (typeof val === 'object' ? 'json' : 'string')));
+      let ctrl = '';
+      if (t === 'boolean') {
+        ctrl = `<input type="checkbox" data-param-key="${esc(key)}" data-param-type="boolean"${val ? ' checked' : ''} />`;
+      } else if (t === 'number') {
+        ctrl = `<input type="number" step="any" data-param-key="${esc(key)}" data-param-type="number" value="${esc(String(val))}" style="width:110px;text-align:right;" />`;
+      } else if (t === 'json') {
+        ctrl = `<input type="text" data-param-key="${esc(key)}" data-param-type="json" value="${esc(JSON.stringify(val))}" style="width:165px;font-family:monospace;font-size:10.5px;" />`;
+      } else {
+        ctrl = `<input type="text" data-param-key="${esc(key)}" data-param-type="${t}" value="${esc(val === null ? '' : String(val))}" placeholder="${t === 'nullable' ? 'null（默认）' : ''}" style="width:165px;" />`;
+      }
+      return `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid rgba(148,163,184,0.12);">
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:11.5px;color:var(--text);">${esc(label)}</div>
+            <div style="font-size:10px;color:var(--muted);font-family:monospace;">${esc(key)}</div>
+          </div>
+          <div style="flex-shrink:0;">${ctrl}</div>
+        </div>`;
+    }).join('');
+    return `
+      <details class="set-card" style="padding:8px 10px;"${openAttr}>
+        <summary style="cursor:pointer;font-size:12px;font-weight:600;list-style:none;display:flex;justify-content:space-between;align-items:center;">
+          <span>▸ ${g.title}</span>
+          <span style="font-size:10.5px;color:var(--muted);font-weight:400;">${items.length} 项</span>
+        </summary>
+        <div style="margin-top:6px;">${rows}</div>
+      </details>`;
+  }).join('');
+  tree.innerHTML = html || '<div style="font-size:11.5px;color:var(--muted);text-align:center;padding:16px;">没有匹配的参数</div>';
+}
+
+$('paramSearchInput').addEventListener('input', () => renderParamTree());
+$('reloadParamsBtn').addEventListener('click', async () => {
+  const h = await api('/health');
+  renderHealth(h);
+  renderParamTree();
+  showSettingsToast('↺ 已重新读取最新配置', 1800);
+});
+$('saveAllParamsBtn').addEventListener('click', async () => {
+  const patch = {};
+  const inputs = $('paramTree').querySelectorAll('[data-param-key]');
+  for (const el of inputs) {
+    const k = el.dataset.paramKey;
+    const t = el.dataset.paramType;
+    if (t === 'boolean') {
+      patch[k] = el.checked;
+    } else if (t === 'number') {
+      const n = Number(el.value);
+      if (Number.isFinite(n)) patch[k] = n;
+    } else if (t === 'json') {
+      try {
+        patch[k] = JSON.parse(el.value);
+      } catch (err) {
+        showSettingsToast(`⚠️ 参数 ${k} 的 JSON 格式有误`, 3500);
+        return;
+      }
+    } else if (t === 'nullable') {
+      const s = el.value.trim();
+      patch[k] = s === '' ? null : (Number.isFinite(Number(s)) && /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : s);
+    } else {
+      patch[k] = el.value;
+    }
+  }
+  const res = await api('/config', patch);
+  if (!res?.ok) {
+    showSettingsToast(`⚠️ 保存失败：${res?.error || '未知错误'}`, 3500);
+    return;
+  }
+  const h = await api('/health');
+  renderHealth(h);
+  renderParamTree();
+  showSettingsToast('✅ 全部参数已保存并热生效', 2600);
+});
+
+$('settingsBtn').addEventListener('click', () => setSettingsOpen(!settingsOpen));
+$('closeSettingsBtn').addEventListener('click', () => setSettingsOpen(false));
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && settingsOpen) setSettingsOpen(false);
+});
+document.querySelectorAll('.seg-tab').forEach((btn) => {
+  btn.addEventListener('click', () => setActiveTab(btn.dataset.tab));
+});
+
+// Main toolbar
+$('micBtn').addEventListener('click', async () => {
+  await api(health?.mic_running ? '/mic/stop' : '/mic/start', {});
+  api('/health').then(renderHealth).catch(() => {});
+});
+$('stopTtsBtn').addEventListener('click', () => api('/tts/stop', { reason: 'ui_button' }));
+$('clearBtn').addEventListener('click', () => api('/chat/clear', {}));
+$('peekBtn').addEventListener('click', async () => {
+  const res = await api('/frame?width=960&quality=72&base64=1');
+  if (res?.ok && res.base64) {
+    $('screenPreview').src = `data:image/jpeg;base64,${res.base64}`;
+    $('previewMeta').textContent = `${res.width}×${res.height} · ${Math.round((res.bytes || 0) / 1024)} KB`;
+    $('previewBox').style.display = 'block';
+  }
+});
+$('closePreviewBtn').addEventListener('click', () => { $('previewBox').style.display = 'none'; });
+
+$('pinBtn').addEventListener('click', () => {
+  topmost = !topmost;
+  $('pinBtn').className = topmost ? 'btn icon pin-on' : 'btn icon';
+  void applyWinStyle();
+});
+$('opacitySlider').addEventListener('input', (e) => {
+  opacityPct = Number(e.target.value);
+  void applyWinStyle();
+});
+
+$('sendBtn').addEventListener('click', () => void sendText());
+$('chatInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); void sendText(); }
+});
+
+// Settings Tab 1: Voice Recommendation actions
+document.querySelectorAll('input[name="ttsModeRadio"]').forEach((radio) => {
+  radio.addEventListener('change', (e) => {
+    if (e.target.checked) void setTtsMode(e.target.value);
+  });
+});
+$('useLocalBtn').addEventListener('click', async () => {
+  const fb = $('localFallbackSelect').value || health?.config?.tts_local_fallback || 'voxd:huayan';
+  const vm = { ...(health?.config?.tts_voice_by_source || {}) };
+  hostsList.forEach((hh) => { vm[hh.id] = fb; });
+  await api('/config', { tts_mode: 'online', tts_local_fallback: fb, tts_voice_by_source: vm });
+  showSettingsToast(`💻 所有角色已换成本地音色 ${fb}`, 3500);
+  api('/health').then(renderHealth).catch(() => {});
+});
+$('testEdgeBtn').addEventListener('click', () => {
+  void auditionVoice('edge:zh-CN-XiaoyiNeural', '你好呀，这是免费在线神经网络语音晓伊，开箱即用，无需显卡也不花钱。');
+});
+$('applyEdgeAllBtn').addEventListener('click', async () => {
+  const vm = { ...(health?.config?.tts_voice_by_source || {}) };
+  hostsList.forEach((hh) => { vm[hh.id] = 'edge:zh-CN-XiaoxiaoNeural'; });
+  vm.antigravity = 'edge:zh-CN-XiaoyiNeural';
+  vm.dsh = 'edge:zh-CN-YunxiNeural';
+  await api('/config', { tts_mode: 'online', tts_voice_by_source: vm });
+  showSettingsToast('✨ 所有角色已换成在线免费语音：猫猫晓伊、大鲸鱼云希、其它晓晓', 4000);
+  api('/health').then(renderHealth).catch(() => {});
+});
+$('localFallbackSelect').addEventListener('change', async (e) => {
+  await api('/config', { tts_local_fallback: e.target.value });
+  showSettingsToast(`✅ 本地离线音色已设为 ${e.target.value}`, 3000);
+  api('/health').then(renderHealth).catch(() => {});
+});
+$('testLocalBtn').addEventListener('click', () => {
+  const fb = $('localFallbackSelect').value || health?.config?.tts_local_fallback || 'voxd:huayan';
+  void auditionVoice(fb, '你好，这是纯本地离线语音，不联网也能正常说话，完全免费。');
+});
+$('testVoxdBtn').addEventListener('click', () => {
+  void auditionVoice('voxd:age12-cloud', '你好，这是本机云端声音复刻服务，角色音质最贴近真人。');
+});
+$('useVoxdDshBtn').addEventListener('click', async () => {
+  await api('/config', { tts_mode: 'online' });
+  await saveVoice('dsh', 'voxd:age12-cloud');
+});
+$('refreshVoicesBtn').addEventListener('click', () => {
+  void loadVoices();
+  void loadVolc();
+  showSettingsToast('↻ 已刷新音色列表', 1800);
+});
+
+async function loadVolc() {
+  try {
+    const d = await api('/tts/volc');
+    const list = d.voices || [];
+    $('volcList').innerHTML = list.length
+      ? list.map((v) => `
+        <div class="volc-item">
+          <div><div>☁️ ${esc(v.name)}</div><div class="vi-meta">${esc(v.speaker_id)} · AppID ${esc(v.appid)} · Token ${esc(v.token_masked)}</div></div>
+          <div class="row-inline">
+            <button class="btn icon" data-volc-test="${esc(v.voice_id)}" title="试听">🔊</button>
+            <button class="btn icon" data-volc-del="${esc(v.id)}" title="删除">🗑️</button>
+          </div>
+        </div>`).join('')
+      : '<div class="vi-meta" style="font-size:10.5px;color:var(--muted);">还没有添加复刻音色。保存后会出现在下方「各角色专属音色」下拉里。</div>';
+    $('volcList').querySelectorAll('[data-volc-test]').forEach((b) => b.addEventListener('click', (e) => {
+      void auditionVoice(e.currentTarget.dataset.volcTest, '你好，这是我的专属复刻声音，听起来像不像我？');
+    }));
+    $('volcList').querySelectorAll('[data-volc-del]').forEach((b) => b.addEventListener('click', async (e) => {
+      const id = e.currentTarget.dataset.volcDel;
+      if (!confirm(`确定删除复刻音色 ${id}？`)) return;
+      await api('/tts/volc/delete', { id });
+      showSettingsToast(`🗑️ 已删除 ${id}`, 2500);
+      void loadVolc();
+      void loadVoices();
+    }));
+  } catch {
+    $('volcList').innerHTML = '<div style="font-size:10.5px;color:#fbbf24;">网关尚未升级，请双击桌面「重启感官网关」后再添加。</div>';
+  }
+}
+
+$('volcSaveBtn').addEventListener('click', async () => {
+  const body = {
+    name: $('volcName').value.trim(),
+    appid: $('volcAppid').value.trim(),
+    token: $('volcToken').value.trim(),
+    speaker_id: $('volcSpeaker').value.trim(),
+    cluster: $('volcCluster').value.trim() || 'volcano_icl',
+  };
+  try {
+    const res = await api('/tts/volc/add', body);
+    if (!res?.ok) {
+      showSettingsToast(`⚠️ 保存失败：${res?.error || '请检查网关是否已重启升级'}`, 4500);
+      return;
+    }
+    $('volcToken').value = '';
+    showSettingsToast(`✅ 已保存复刻音色「${res.voice.name}」，正在试听...`, 3000);
+    await loadVolc();
+    await loadVoices();
+    void auditionVoice(res.voice.voice_id, '你好，这是我的专属复刻声音，听起来像不像我？');
+  } catch (err) {
+    showSettingsToast(`⚠️ 保存异常：${err?.message || err}（网关可能需要重启升级）`, 4500);
+  }
+});
+
+// Settings Tab 2: Routing & Devices
+$('calloutToggle').addEventListener('change', (e) => api('/config', { callout_routing: e.target.checked }));
+$('bargeInToggle').addEventListener('change', (e) => api('/config', { barge_in: e.target.checked }));
+$('watchToggle').addEventListener('change', (e) => api(e.target.checked ? '/watch/start' : '/watch/stop', { active_notify: e.target.checked }));
+$('autoAttachToggle').addEventListener('change', async (e) => {
+  await api('/config', { auto_attach_screen: e.target.checked });
+  showSettingsToast(e.target.checked ? '👁️ 已开启：开口时自动附带截屏' : '✅ 已关闭自动截屏（省额度）', 2500);
+});
+$('maxCharsSelect').addEventListener('change', async (e) => {
+  await api('/config', { tts_max_chars: Number(e.target.value) });
+  showSettingsToast(`✅ 播报上限已更新为 ${e.target.value} 字`, 2500);
+});
+$('vadSilenceSelect').addEventListener('change', async (e) => {
+  if (e.target.value === 'custom') {
+    $('vadCustomRow').style.display = 'flex';
+    $('vadCustomInput').value = String(health?.config?.vad_min_silence ?? 1.5);
+    $('vadCustomInput').focus();
+    return;
+  }
+  $('vadCustomRow').style.display = 'none';
+  const vad_min_silence = Number(e.target.value) || 1.5;
+  await api('/config', { vad_min_silence });
+  showSettingsToast(`🎙️ 已设置停顿 ${vad_min_silence} 秒后断句（已热生效）`, 2600);
+});
+$('vadCustomApplyBtn').addEventListener('click', async () => {
+  const val = Math.round(Math.max(0.3, Math.min(30.0, Number($('vadCustomInput').value) || 1.5)) * 10) / 10;
+  $('vadCustomInput').value = String(val);
+  await api('/config', { vad_min_silence: val });
+  showSettingsToast(`🎙️ 已设置自定义停顿 ${val} 秒断句（已热生效）`, 2600);
+});
+$('inDev').addEventListener('change', (e) => api('/config', { input_device: e.target.value === '' ? null : Number(e.target.value) }));
+$('outDev').addEventListener('change', (e) => api('/config', { output_device: e.target.value === '' ? null : Number(e.target.value) }));
+$('refreshDevBtn').addEventListener('click', () => {
+  void loadDevices();
+  void loadVoices();
+  showSettingsToast('↻ 已刷新音频设备与音色', 2000);
+});
+$('dshSessionSelect').addEventListener('change', async (e) => {
+  const dsh_session_id = e.target.value;
+  if (!dsh_session_id) return;
+  await api('/config', { dsh_session_id });
+  showSettingsToast('✅ 已更新 DSH 唤醒目标会话', 2500);
+  flashHint('已更新 DSH 唤醒目标会话', 2500);
+});
+$('refreshDshBtn').addEventListener('click', () => {
+  void loadDshSessions();
+  showSettingsToast('↻ 已刷新 DSH 会话列表', 2000);
+});
+
+async function loadFeiyuSessions() {
+  try {
+    const d = await api('/host/feiyu/sessions');
+    const sel = $('feiyuSessionSelect');
+    const urlInp = $('feiyuBridgeUrlInput');
+    if (document.activeElement !== urlInp) {
+      urlInp.value = d?.bridge_url || health?.config?.feiyu_bridge_url || 'http://127.0.0.1:3100';
+    }
+    const cur = d?.selected || '';
+    const list = d?.sessions || [];
+    const opts = [`<option value=""${cur === '' ? ' selected' : ''}>默认（${esc(d?.default_key ? `自动匹配 ${d.default_key}` : '自动匹配主人私聊')}）</option>`];
+    for (const s of list) {
+      opts.push(`<option value="${esc(s.key)}"${cur === s.key ? ' selected' : ''}>${esc(s.label)} (${esc(s.key)})</option>`);
+    }
+    if (cur && !list.some((s) => s.key === cur)) {
+      opts.push(`<option value="${esc(cur)}" selected>自定义：${esc(cur)}</option>`);
+    }
+    sel.innerHTML = opts.join('');
+  } catch {}
+}
+
+$('feiyuSessionSelect').addEventListener('change', async (e) => {
+  const feiyu_session_key = e.target.value;
+  await api('/config', { feiyu_session_key });
+  showSettingsToast(feiyu_session_key ? `🐟 已指定肥鱼目标会话：${feiyu_session_key}` : '🐟 已恢复默认主人私聊会话', 2600);
+});
+$('saveFeiyuBridgeBtn').addEventListener('click', async () => {
+  const feiyu_bridge_url = $('feiyuBridgeUrlInput').value.trim() || 'http://127.0.0.1:3100';
+  await api('/config', { feiyu_bridge_url });
+  showSettingsToast(`✅ 已更新肥鱼桥接地址：${feiyu_bridge_url}`, 2500);
+});
+$('refreshFeiyuBtn').addEventListener('click', () => {
+  void loadFeiyuSessions();
+  showSettingsToast('↻ 已刷新肥鱼会话列表', 1800);
+});
+
+function fmtBytes(n) {
+  const b = Number(n || 0);
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function loadStorage() {
+  try {
+    const d = await api('/storage');
+    if (!d?.ok) return;
+    const inp = $('dataDirInput');
+    if (document.activeElement !== inp) {
+      inp.value = d.custom_data_dir || '';
+      inp.placeholder = `默认：${d.default_dir || 'D:\\tools\\sense-gateway'}`;
+    }
+    $('autoCleanToggle').checked = Boolean(d.auto_clean_enabled);
+    const daysVal = String(d.auto_clean_days || 7);
+    if ([...$('autoCleanDaysSelect').options].some((o) => o.value === daysVal)) {
+      $('autoCleanDaysSelect').value = daysVal;
+    }
+    const items = d.items || {};
+    const rows = [
+      { key: 'chat', label: '💬 聊天记录', cleanable: false, info: items.chat },
+      { key: 'uploads', label: '🖼️ 上传图片', cleanable: true, info: items.uploads },
+      { key: 'frames', label: '📸 临时抓屏', cleanable: true, info: items.frames },
+      { key: 'cache', label: '🔊 语音缓存', cleanable: true, info: items.cache },
+    ];
+    $('storageList').innerHTML = rows.map((r) => {
+      const info = r.info || {};
+      const stat = r.key === 'chat'
+        ? fmtBytes(info.bytes)
+        : `${info.files || 0} 个 · ${fmtBytes(info.bytes)}`;
+      return `
+        <div class="volc-item" style="align-items:center;">
+          <div style="min-width:0;flex:1;">
+            <div>${r.label} <span class="vi-meta">(${stat})</span></div>
+            <div class="vi-meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(info.path || '')}">${esc(info.path || '-')}</div>
+          </div>
+          <div class="row-inline" style="flex-shrink:0;">
+            <button class="btn icon" data-open-dir="${r.key}" title="打开所在文件夹">📂</button>
+            ${r.cleanable ? `<button class="btn icon" data-clean-dir="${r.key}" title="立即清理此目录">🧹</button>` : ''}
+          </div>
+        </div>`;
+    }).join('');
+    $('storageList').querySelectorAll('[data-open-dir]').forEach((b) => b.addEventListener('click', async (e) => {
+      await api('/storage/open', { kind: e.currentTarget.dataset.openDir });
+    }));
+    $('storageList').querySelectorAll('[data-clean-dir]').forEach((b) => b.addEventListener('click', async (e) => {
+      const kind = e.currentTarget.dataset.cleanDir;
+      const names = { uploads: '上传图片', frames: '临时抓屏', cache: '语音缓存' };
+      if (!confirm(`确定立即清理「${names[kind] || kind}」目录里的文件吗？（不会影响聊天文字记录）`)) return;
+      const res = await api('/storage/clean', { kind });
+      showSettingsToast(`🧹 已清理 ${res?.removed || 0} 个文件，释放 ${fmtBytes(res?.freed_bytes || 0)}`, 3000);
+      void loadStorage();
+    }));
+  } catch {
+    $('storageList').innerHTML = '<div style="font-size:10.5px;color:#fbbf24;">网关尚未加载存储接口，请双击桌面「重启感官网关」。</div>';
+  }
+}
+
+$('refreshStorageBtn').addEventListener('click', () => {
+  void loadStorage();
+  showSettingsToast('↻ 已刷新存储占用', 1800);
+});
+$('openDataDirBtn').addEventListener('click', async () => {
+  await api('/storage/open', { kind: 'data' });
+});
+$('saveDataDirBtn').addEventListener('click', async () => {
+  const data_dir = $('dataDirInput').value.trim();
+  const res = await api('/config', { data_dir });
+  if (!res?.ok) {
+    showSettingsToast(`⚠️ 切换目录失败：${res?.error || '路径无效'}`, 4000);
+    return;
+  }
+  showSettingsToast(data_dir ? `✅ 数据目录已切换为 ${data_dir}` : '✅ 已恢复默认数据目录', 3200);
+  void loadStorage();
+});
+$('autoCleanToggle').addEventListener('change', async (e) => {
+  const auto_clean_enabled = e.target.checked;
+  await api('/config', { auto_clean_enabled });
+  showSettingsToast(auto_clean_enabled ? '🧹 已开启定时自动清理（仅清临时文件）' : '已关闭定时自动清理', 2600);
+});
+$('autoCleanDaysSelect').addEventListener('change', async (e) => {
+  const auto_clean_days = Number(e.target.value) || 7;
+  await api('/config', { auto_clean_days });
+  showSettingsToast(`已设置自动清理保留最近 ${auto_clean_days} 天`, 2200);
+});
+
+void refreshSnapshot();
+void loadDevices();
+void loadVoices();
+void loadDshSessions();
+void loadFeiyuSessions();
+void loadStorage();
+connectSSE();
+setTimeout(() => void applyWinStyle(), 400);
+setInterval(async () => {
+  try {
+    const h = await api('/health');
+    const pidChanged = lastGatewayPid !== null && h?.pid && h.pid !== lastGatewayPid;
+    if (h?.pid) lastGatewayPid = h.pid;
+    renderHealth(h);
+    const maxLocalSeq = messages.length ? (messages[messages.length - 1].msg_seq || 0) : 0;
+    if (pidChanged || (h.last_msg_seq && h.last_msg_seq > maxLocalSeq)) {
+      void syncChatHistory();
+    }
+    if (!sseSource || sseSource.readyState === EventSource.CLOSED) {
+      sseNeedsSync = true;
+      connectSSE();
+    }
+  } catch {
+    $('gwDot').className = 'dot offline';
+    sseNeedsSync = true;
+  }
+}, 3000);
+</script>
+</body>
+</html>

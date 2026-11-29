@@ -1,0 +1,27 @@
+{
+  "active_target": "antigravity",
+  "active_targets": ["antigravity"],
+  "callout_routing": true,
+  "dsh_session_id": "",
+  "barge_in": true,
+  "input_device": null,
+  "output_device": null,
+  "tts_mode": "online",
+  "tts_character": "edge:zh-CN-XiaoyiNeural",
+  "tts_local_fallback": "sapi:default",
+  "tts_voice_by_source": {
+    "antigravity": "edge:zh-CN-XiaoyiNeural",
+    "dsh": "edge:zh-CN-YunxiNeural",
+    "feiyu_qq": "edge:zh-CN-XiaoxiaoNeural"
+  },
+  "tts_sr": 24000,
+  "tts_max_chars": 220,
+  "vad_min_silence": 1.5,
+  "vad_min_speech": 0.2,
+  "rms_floor": 0.042,
+  "watch_active_notify": false,
+  "auto_attach_screen": false,
+  "data_dir": "",
+  "auto_clean_enabled": false,
+  "auto_clean_days": 7
+}

@@ -1,0 +1,26 @@
+# Personal runtime state & secrets (NEVER commit)
+config.yml
+config.json
+volc_voices.json
+hosts.json
+chat.jsonl
+*.log
+
+# Runtime data directories
+cache/
+frames/
+uploads/
+ui-profile/
+asr-models/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Node dependencies
+node_modules/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.bak*
