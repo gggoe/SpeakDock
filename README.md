@@ -8,7 +8,9 @@
 [![Protocol: MCP](https://img.shields.io/badge/Protocol-MCP-7C3AED.svg)](https://modelcontextprotocol.io/)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows-0078D6.svg)](#快速开始windows)
 
-SpeakDock 是一个纯本机运行（`127.0.0.1:8780`）的轻量级感官网关与半透明置顶浮窗。它通过标准的 **MCP (Model Context Protocol)** 与 HTTP/SSE 接口，让 **Antigravity**、**Claude Desktop**、**Cursor**、**Codex**、**DeepSeek Harness (DSH)**、**SurfCore** 等任意 AI 客户端共享同一套耳朵、嘴巴、眼睛与对话浮窗——无需在每个客户端里重复折腾语音插件。
+SpeakDock 是一个纯本机运行（`127.0.0.1:8780`）的轻量级感官网关与半透明置顶浮窗。它通过标准的 **MCP (Model Context Protocol)** 与 HTTP/SSE 接口，让 **DeepSeek Harness (DSH)**、**Antigravity**（以及基于 DSH 的 SurfCore 多会话智能体）共享同一套耳朵、嘴巴、眼睛与对话浮窗，**实现多平台 AI 智能体交流协作**——无需在每个客户端里重复折腾语音插件。
+
+> **兼容性说明**：当前已在 **DeepSeek Harness (DSH)** 与 **Antigravity** 上完成完整实测；其他支持 MCP 的平台（如 Claude Desktop、Cursor、Codex、Windsurf 等）可通过内置的通用 MCP 薄壳接入，**暂未实际测试**，欢迎体验与反馈。
 
 ---
 
@@ -136,9 +138,22 @@ powershell -ExecutionPolicy Bypass -File .\gateway\scripts\open-window.ps1
 
 ## 多 AI 宿主接入指南
 
-### 1. 通用 MCP 客户端（Claude Desktop / Cursor / Codex / Windsurf 等）
+### 1. DeepSeek Harness (DSH) 与 SurfCore 多会话桥接（已实测）
 
-`plugins/universal-mcp/sense-mcp.mjs` 为零额外 npm 依赖的纯 Node.js 原生脚本，在你的客户端 MCP 配置中添加即可：
+- **DSH 接入**：参考 `plugins/dsh/mcp-sense.js`（提供 `sense_wait` / `sense_say` / `sense_record` / `sense_state` / `sense_open_window` / `sense_window_style`）。
+- **SurfCore 多只肥鱼 / 多会话接入**：
+  - 将 `plugins/surfcore/feiyu-voice-adapter.mjs` 配合网关一键唤醒使用；
+  - 在浮窗 `⚙️ → 🎛️ 设备 → 🐟 肥鱼 / 外部桥接目标会话` 中，可自由切换 **默认主人私聊**、**指定其他私聊 (`private:<QQ>`)** 或 **指定群聊 (`group:<群号>`)**，并支持配置不同桥接端口对接多实例。
+
+### 2. Antigravity 完整插件（已实测）
+
+1. 将 `plugins/antigravity/` 复制到 `~/.gemini/config/plugins/sense-companion/`；
+2. 在 `server/` 目录执行 `npm install`；
+3. 在 Antigravity 插件管理器中启用插件，对话中说“进语音”即可进入零刷屏单轮语音循环。
+
+### 3. 其他 MCP 客户端（通用薄壳 · 暂未实际测试）
+
+`plugins/universal-mcp/sense-mcp.mjs` 为零额外 npm 依赖的纯 Node.js 原生脚本，理论上可接入 Claude Desktop、Cursor、Codex、Windsurf 等任意支持标准 MCP 的客户端（暂未实测，欢迎提交实测反馈或 PR）：
 
 ```json
 {
@@ -155,19 +170,6 @@ powershell -ExecutionPolicy Bypass -File .\gateway\scripts\open-window.ps1
   }
 }
 ```
-
-### 2. Antigravity 完整插件
-
-1. 将 `plugins/antigravity/` 复制到 `~/.gemini/config/plugins/sense-companion/`；
-2. 在 `server/` 目录执行 `npm install`；
-3. 在 Antigravity 插件管理器中启用插件，对话中说“进语音”即可进入零刷屏单轮语音循环。
-
-### 3. DeepSeek Harness (DSH) 与 SurfCore 多会话桥接
-
-- **DSH 接入**：参考 `plugins/dsh/mcp-sense.js`（提供 `sense_wait` / `sense_say` / `sense_record` / `sense_state` / `sense_open_window` / `sense_window_style`）。
-- **SurfCore 多只肥鱼 / 多会话接入**：
-  - 将 `plugins/surfcore/feiyu-voice-adapter.mjs` 配合网关一键唤醒使用；
-  - 在浮窗 `⚙️ → 🎛️ 设备 → 🐟 肥鱼 / 外部桥接目标会话` 中，可自由切换 **默认主人私聊**、**指定其他私聊 (`private:<QQ>`)** 或 **指定群聊 (`group:<群号>`)**，并支持配置不同桥接端口对接多实例。
 
 ---
 
