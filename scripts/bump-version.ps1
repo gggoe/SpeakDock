@@ -21,7 +21,8 @@ $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 $jsonFiles = @(
   "$root\package.json",
   "$root\packages\speakdock-mcp\package.json",
-  "$root\plugins\antigravity\plugin.json"
+  "$root\plugins\antigravity\plugin.json",
+  "$root\plugins\antigravity\server\package.json"
 )
 foreach ($f in $jsonFiles) {
   if (Test-Path $f) {
