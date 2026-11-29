@@ -2548,6 +2548,59 @@ class SenseGateway:
             "sessions": sessions,
         }
 
+    def _parse_ver_tuple(self, v: str) -> tuple[int, ...]:
+        nums = re.findall(r"\d+", str(v or ""))
+        return tuple(int(x) for x in nums[:4]) if nums else (0,)
+
+    def check_update(self) -> dict[str, Any]:
+        repo = os.environ.get("SPEAKDOCK_GITHUB_REPO", "gggoe/SpeakDock").strip()
+        url = f"https://raw.githubusercontent.com/{repo}/main/VERSION"
+        release_url = f"https://github.com/{repo}/releases"
+        update_script = BASE_DIR / "scripts" / "update.ps1"
+        is_git = (BASE_DIR / ".git").exists() or (BASE_DIR.parent / ".git").exists()
+        can_auto = bool(update_script.is_file() and is_git)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": f"SpeakDock/{APP_VERSION}"})
+            with urllib.request.urlopen(req, timeout=8.0) as resp:
+                latest = resp.read().decode("utf-8", errors="ignore").strip().splitlines()[0].strip()
+            has_upd = self._parse_ver_tuple(latest) > self._parse_ver_tuple(APP_VERSION)
+            return {
+                "ok": True,
+                "current": APP_VERSION,
+                "latest": latest,
+                "has_update": has_upd,
+                "can_auto_update": can_auto,
+                "release_url": release_url,
+            }
+        except Exception as e:
+            return {
+                "ok": False,
+                "current": APP_VERSION,
+                "latest": "",
+                "has_update": False,
+                "can_auto_update": can_auto,
+                "release_url": release_url,
+                "error": str(e),
+            }
+
+    def apply_update(self) -> dict[str, Any]:
+        update_script = BASE_DIR / "scripts" / "update.ps1"
+        if not update_script.is_file():
+            return {"ok": False, "error": "未找到 update.ps1，请前往 GitHub 手动下载最新版本"}
+        is_git = (BASE_DIR / ".git").exists() or (BASE_DIR.parent / ".git").exists()
+        if not is_git:
+            return {"ok": False, "error": "当前目录非 Git 仓库，请前往 GitHub 下载覆盖更新"}
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(update_script)],
+            cwd=str(BASE_DIR),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
+        )
+        log("[update] launched gateway/scripts/update.ps1")
+        return {"ok": True, "started": True}
+
     def list_dsh_sessions(self) -> dict[str, Any]:
         script = BASE_DIR / "list-dsh-sessions.mjs"
         node_exe = Path(os.environ.get("SENSE_NODE_EXE", "node"))
@@ -2776,6 +2829,8 @@ def make_handler(gw: SenseGateway):
                             self.wfile.write(data)
                 elif parsed.path == "/storage":
                     self._send_json(200, gw.get_storage_info())
+                elif parsed.path == "/update/check":
+                    self._send_json(200, gw.check_update())
                 elif parsed.path == "/devices":
                     self._send_json(200, gw.list_devices())
                 elif parsed.path == "/tts/volc":
@@ -2957,6 +3012,8 @@ def make_handler(gw: SenseGateway):
                     self._send_json(200, {"ok": True, "host": host})
                 elif parsed.path == "/storage/open":
                     self._send_json(200, gw.open_storage_dir(kind=str(body.get("kind", "data"))))
+                elif parsed.path == "/update/apply":
+                    self._send_json(200, gw.apply_update())
                 elif parsed.path == "/storage/clean":
                     self._send_json(
                         200,

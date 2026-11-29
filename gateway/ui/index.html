@@ -1130,6 +1130,12 @@
             <span>voxd 8767</span><span id="infoVoxd">-</span>
             <span>底噪门限</span><span id="infoRms">-</span>
           </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:10px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.14);">
+            <button id="checkUpdateBtn" class="btn sm">🔄 检查更新</button>
+            <button id="applyUpdateBtn" class="btn sm primary" style="display:none;">⬆️ 一键更新</button>
+            <a id="releaseLinkBtn" class="btn sm" href="https://github.com/gggoe/SpeakDock/releases" target="_blank" rel="noopener" style="text-decoration:none;display:none;">🔗 下载新版</a>
+            <span id="updateStatusText" style="font-size:11px;color:var(--muted);"></span>
+          </div>
         </div>
       </div>
 
@@ -2354,6 +2360,57 @@ $('saveFeiyuBridgeBtn').addEventListener('click', async () => {
 $('refreshFeiyuBtn').addEventListener('click', () => {
   void loadFeiyuSessions();
   showSettingsToast('↻ 已刷新肥鱼会话列表', 1800);
+});
+
+$('checkUpdateBtn').addEventListener('click', async () => {
+  const st = $('updateStatusText');
+  const applyBtn = $('applyUpdateBtn');
+  const relLink = $('releaseLinkBtn');
+  st.textContent = '正在检查 GitHub 最新版本...';
+  applyBtn.style.display = 'none';
+  relLink.style.display = 'none';
+  try {
+    const d = await api('/update/check');
+    if (!d?.ok) {
+      st.textContent = `检查失败：${d?.error || '无法连接 GitHub'}`;
+      relLink.href = d?.release_url || 'https://github.com/gggoe/SpeakDock/releases';
+      relLink.style.display = 'inline-flex';
+      return;
+    }
+    if (d.has_update) {
+      st.textContent = `发现新版本 v${d.latest}（当前 v${d.current}）`;
+      relLink.href = d.release_url || 'https://github.com/gggoe/SpeakDock/releases';
+      relLink.style.display = 'inline-flex';
+      if (d.can_auto_update) {
+        applyBtn.textContent = `⬆️ 一键更新到 v${d.latest}`;
+        applyBtn.style.display = 'inline-flex';
+      }
+      showSettingsToast(`🎉 发现新版本 v${d.latest}`, 3500);
+    } else {
+      st.textContent = `✅ 已是最新版本 v${d.current}`;
+      showSettingsToast(`✅ 当前已是最新版本 v${d.current}`, 2400);
+    }
+  } catch (err) {
+    st.textContent = `检查失败：${err?.message || err}`;
+  }
+});
+
+$('applyUpdateBtn').addEventListener('click', async () => {
+  if (!confirm('确认立即拉取最新版本并自动重启网关吗？（你的 config.yml、密钥与聊天记录都会保留）')) return;
+  $('updateStatusText').textContent = '⏳ 正在后台更新并重启网关，请稍候 5~10 秒...';
+  $('applyUpdateBtn').disabled = true;
+  try {
+    const res = await api('/update/apply', {});
+    if (!res?.ok) {
+      $('updateStatusText').textContent = `更新失败：${res?.error || '请手动更新'}`;
+      $('applyUpdateBtn').disabled = false;
+      return;
+    }
+    showSettingsToast('⬆️ 已启动自动更新，完成后浮窗将自动重连...', 6000);
+  } catch (err) {
+    $('updateStatusText').textContent = `启动更新失败：${err?.message || err}`;
+    $('applyUpdateBtn').disabled = false;
+  }
 });
 
 function fmtBytes(n) {

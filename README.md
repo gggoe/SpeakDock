@@ -265,16 +265,15 @@ Windows 限制非交互桌面会话（例如部分 IDE 后台子进程）截取�
 
 ## 升级与维护
 
-### 用户一键更新（保留个人配置与聊天记录）
+### 用户一键更新（界面点一下即可，零命令行）
 
-```powershell
-# 1. 更新网关与浮窗（不会覆盖 config.yml、volc_voices.json 和聊天记录）
-cd SpeakDock
-powershell -ExecutionPolicy Bypass -File .\gateway\scripts\update.ps1
-
-# 2. 如果通过 DSH 插件安装，同步更新插件
-dsh plugin update speakdock
-```
+- **图形界面一键更新（推荐）**：打开浮窗右上角 **`⚙️ → 🎛️ 设备 → 🔒 本机感官网关信息`**，点击 **「🔄 检查更新」**；检测到新版本后直接点击 **「⬆️ 一键更新」**，会自动拉取代码、更新依赖并重启网关（完整保留你的 `config.yml`、`volc_voices.json` 与聊天记录）。
+- **命令行更新（可选）**：
+  ```powershell
+  cd SpeakDock
+  powershell -ExecutionPolicy Bypass -File .\gateway\scripts\update.ps1
+  ```
+- 如果通过 DSH 插件安装，可按需运行 `dsh plugin update speakdock` 同步 DSH 侧插件元数据（MCP 本体通过 `npx -y speakdock-mcp` 自动保持最新）。
 
 ### 开发者一键升版发布
 
