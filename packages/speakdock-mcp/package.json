@@ -1,0 +1,38 @@
+{
+  "name": "speakdock-mcp",
+  "version": "0.5.0",
+  "description": "MCP stdio bridge for SpeakDock — cross-host local live voice & screen companion gateway (Windows 10/11).",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "speakdock",
+    "dsh",
+    "voice",
+    "tts",
+    "asr",
+    "screen-companion"
+  ],
+  "type": "module",
+  "bin": {
+    "speakdock-mcp": "./bin/speakdock-mcp.mjs"
+  },
+  "files": [
+    "bin",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "zod": "^3.23.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gggoe/SpeakDock.git",
+    "directory": "packages/speakdock-mcp"
+  },
+  "homepage": "https://github.com/gggoe/SpeakDock#readme"
+}

@@ -4,7 +4,8 @@
       config:
         serverName: sense
         transport: stdio
-        command: node
+        command: npx
         args:
-          - ./node_modules/speakdock/plugins/dsh/mcp-sense.js
+          - -y
+          - speakdock-mcp
         toolCallTimeoutMs: 90000

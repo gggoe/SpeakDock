@@ -182,17 +182,16 @@ powershell -ExecutionPolicy Bypass -File .\gateway\scripts\open-window.ps1
 
 ### 3. 其他 MCP 客户端（通用薄壳 · 暂未实际测试）
 
-`plugins/universal-mcp/sense-mcp.mjs` 为零额外 npm 依赖的纯 Node.js 原生脚本，理论上可接入 Claude Desktop、Cursor、Codex、Windsurf 等任意支持标准 MCP 的客户端（暂未实测，欢迎提交实测反馈或 PR）：
+发布至 npm 后，Claude Desktop、Cursor、Codex、Windsurf 等任意支持标准 MCP 的客户端均可直接通过 `npx` 一行接入（暂未实测，欢迎提交实测反馈或 PR）：
 
 ```json
 {
   "mcpServers": {
     "speakdock": {
-      "command": "node",
-      "args": ["/path/to/SpeakDock/plugins/universal-mcp/sense-mcp.mjs"],
+      "command": "npx",
+      "args": ["-y", "speakdock-mcp"],
       "env": {
-        "SENSE_HOST_ID": "claude",
-        "SENSE_HOST_NAME": "Claude",
+        "SENSE_TARGET": "claude",
         "SENSE_GATEWAY_URL": "http://127.0.0.1:8780"
       }
     }
