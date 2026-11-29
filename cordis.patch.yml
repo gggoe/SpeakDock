@@ -1,0 +1,10 @@
+- insert:
+    - id: mcp-sense
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: sense
+        transport: stdio
+        command: node
+        args:
+          - ./node_modules/speakdock/plugins/dsh/mcp-sense.js
+        toolCallTimeoutMs: 90000

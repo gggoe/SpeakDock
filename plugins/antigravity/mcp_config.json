@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "sense-companion": {
-      "command": "D:\\tools\\node\\node.exe",
+      "command": "node",
       "args": [
         "${PLUGIN_ROOT}/server/index.mjs"
       ],

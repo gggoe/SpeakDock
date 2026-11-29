@@ -10,7 +10,9 @@
 
 SpeakDock 是一个纯本机运行（`127.0.0.1:8780`）的轻量级感官网关与半透明置顶浮窗。它通过标准的 **MCP (Model Context Protocol)** 与 HTTP/SSE 接口，让 **DeepSeek Harness (DSH)**、**Antigravity**（以及基于 DSH 的 SurfCore 多会话智能体）共享同一套耳朵、嘴巴、眼睛与对话浮窗，**实现多平台 AI 智能体交流协作**——无需在每个客户端里重复折腾语音插件。
 
-> **兼容性说明**：当前已在 **DeepSeek Harness (DSH)** 与 **Antigravity** 上完成完整实测；其他支持 MCP 的平台（如 Claude Desktop、Cursor、Codex、Windsurf 等）可通过内置的通用 MCP 薄壳接入，**暂未实际测试**，欢迎体验与反馈。
+> **平台与兼容性说明**：
+> - **仅支持 Windows（Windows 10 / 11 实测）**，暂未适配 macOS / Linux。
+> - 当前已在 **DeepSeek Harness (DSH)** 与 **Antigravity** 上完成完整实测；其他支持 MCP 的平台（如 Claude Desktop、Cursor、Codex、Windsurf 等）可通过内置的通用 MCP 薄壳接入，**暂未实际测试**，欢迎体验与反馈。
 
 ---
 
@@ -163,7 +165,11 @@ powershell -ExecutionPolicy Bypass -File .\gateway\scripts\open-window.ps1
 
 ### 1. DeepSeek Harness (DSH) 与 SurfCore 多会话桥接（已实测）
 
-- **DSH 接入**：参考 `plugins/dsh/mcp-sense.js`（提供 `sense_wait` / `sense_say` / `sense_record` / `sense_state` / `sense_open_window` / `sense_window_style`）。
+- **一键安装为 DSH 插件**：
+  ```powershell
+  dsh plugin add github:gggoe/SpeakDock
+  ```
+  根目录已提供 `package.json`、`cordis.patch.yml` 与 `icon.svg`，安装后自动注册 `sense` MCP 客户端（含 `sense_wait` / `sense_say` / `sense_record` / `sense_state` / `sense_open_window` / `sense_window_style` / `sense_view_upload` / `sense_frame` 共 8 个工具）。首次使用时请按上方第一步运行 `gateway/scripts/setup.ps1` 初始化本机 Python 网关。
 - **SurfCore 多只肥鱼 / 多会话接入**：
   - 将 `plugins/surfcore/feiyu-voice-adapter.mjs` 配合网关一键唤醒使用；
   - 在浮窗 `⚙️ → 🎛️ 设备 → 🐟 肥鱼 / 外部桥接目标会话` 中，可自由切换 **默认主人私聊**、**指定其他私聊 (`private:<QQ>`)** 或 **指定群聊 (`group:<群号>`)**，并支持配置不同桥接端口对接多实例。
@@ -259,7 +265,7 @@ Windows 限制非交互桌面会话（例如部分 IDE 后台子进程）截取�
 
 ## 隐私与安全
 
-- **仅限本机回环**：网关默认只绑定 `127.0.0.1:8780`，不监听公网或局域网网卡。
+- **仅限本机回环 + 严格同源 CORS 防护**：网关只绑定 `127.0.0.1:8780`，不监听公网或局域网网卡；同时严格校验 HTTP `Origin` 请求头，仅放行同源浮窗与本机非浏览器进程，直接拦截（`403 Forbidden`）任意第三方网页的跨站读屏/开麦/播报请求。
 - **密钥隔离**：火山引擎声音复刻凭证独立保存在 `volc_voices.json`，永不写入 `config.yml`，也不会出现在 `/health` 或 `/config` 接口返回值中。
 - **零私人数据入库**：`.gitignore` 已默认屏蔽 `config.yml`、`config.json`、`volc_voices.json`、`chat.jsonl`、`uploads/`、`frames/`、`cache/`、`*.log`。
 

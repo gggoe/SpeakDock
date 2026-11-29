@@ -2659,8 +2659,33 @@ def make_handler(gw: SenseGateway):
             # Keep stderr clean; important logs are emitted explicitly
             pass
 
+        def _allowed_origin(self) -> str | None:
+            origin = (self.headers.get("Origin") or "").strip()
+            if not origin:
+                return None
+            allowed = {
+                f"http://127.0.0.1:{gw.window.port}",
+                f"http://localhost:{gw.window.port}",
+            }
+            return origin if origin in allowed else ""
+
+        def _reject_cross_origin(self) -> bool:
+            origin = (self.headers.get("Origin") or "").strip()
+            if origin and self._allowed_origin() == "":
+                body = json.dumps({"ok": False, "error": "forbidden origin"}, ensure_ascii=False).encode("utf-8")
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return True
+            return False
+
         def _cors(self) -> None:
-            self.send_header("Access-Control-Allow-Origin", "*")
+            origin = self._allowed_origin()
+            if origin:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
@@ -2681,12 +2706,16 @@ def make_handler(gw: SenseGateway):
             return json.loads(raw.decode("utf-8"))
 
         def do_OPTIONS(self) -> None:
+            if self._reject_cross_origin():
+                return
             self.send_response(204)
             self._cors()
             self.send_header("Content-Length", "0")
             self.end_headers()
 
         def do_GET(self) -> None:
+            if self._reject_cross_origin():
+                return
             parsed = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(parsed.query)
 
@@ -2864,6 +2893,8 @@ def make_handler(gw: SenseGateway):
                     pass
 
         def do_POST(self) -> None:
+            if self._reject_cross_origin():
+                return
             parsed = urllib.parse.urlparse(self.path)
             try:
                 body = self._read_json()

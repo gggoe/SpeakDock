@@ -1,7 +1,7 @@
 // DSH 侧的「感官网关」客户端（stdio MCP server）。
 //
 // 目的：让 DSH 里的助手能用**共用的**那套语音能力（麦克风 / 说话 / 打断），
-// 而不是各自维护一份。能力本体在本地 gateway（127.0.0.1:8780），
+// 而不是各自维护一份。能力本体在本地 SpeakDock Gateway（127.0.0.1:8780），
 // 这个文件只是一层薄壳：把 HTTP 端点包成 4 个工具。
 //
 // 为什么走 MCP 而不是改插件：
@@ -17,6 +17,7 @@
 //   · 看屏幕（挑帧 + 拼图 + token 预算）→ 仍由 dsh-see-now 负责，不在这里重做
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -27,7 +28,7 @@ const DEFAULT_TARGET = process.env.SENSE_TARGET || 'dsh';
 
 /** 游标：记住 `/chat/wait` 已经消费到哪个 msg_seq，免得每次都靠我传参。 */
 const CURSOR_FILE = process.env.SENSE_CURSOR_FILE
-  || path.join(os.homedir(), '.live-voice-mcp', 'sense-cursor.json');
+  || path.join(os.homedir(), '.speakdock', 'sense-cursor.json');
 
 function readCursor(target) {
   try {
@@ -71,7 +72,7 @@ async function call(method, pathAndQuery, body, timeoutMs) {
 function failText(err) {
   const msg = String(err?.message ?? err);
   if (/ECONNREFUSED|fetch failed|无法连接/i.test(msg)) {
-    return `感官网关没在跑（${BASE}）。启动：双击 D:\\tools\\sense-gateway\\启动感官网关.cmd，或跑 start-gateway.ps1。`;
+    return `感官网关没在跑（${BASE}）。启动：首次使用请先运行 SpeakDock 的 gateway/scripts/setup.ps1 完成环境初始化，再运行 gateway/scripts/open-window.ps1 启动本机网关与浮窗。`;
   }
   return `感官网关调用失败：${msg}`;
 }
@@ -164,15 +165,19 @@ server.tool(
     text: z.string().min(1).describe('要念出来的话（建议 60 字以内，念太久会挡住对方说话）'),
     display_text: z.string().optional().describe('气泡里显示的全文；不填就用 text'),
     interrupt: z.boolean().optional().describe('是否打断当前正在播的，默认 true'),
+    source: z.string().optional()
+      .describe("谁的音色/气泡：dsh(大鲸鱼) / feiyu_qq(肥鱼) / antigravity(哈基米)，默认 dsh"),
   },
-  async ({ text, display_text, interrupt }) => {
+  async ({ text, display_text, interrupt, source }) => {
     try {
       const r = await call('POST', '/tts', {
         text: String(text),
         display_text: display_text ? String(display_text) : String(text),
         interrupt: interrupt !== false,
         record_chat: true,
-        source: 'dsh',
+        // 网关按 source 分气泡颜色和音色（config.tts_voice_by_source 可再覆盖）。
+        // 肥鱼那个会话调这个工具时传 feiyu_qq，才能用她自己的头像和嗓子。
+        source: String(source || 'dsh').trim() || 'dsh',
       }, 60_000);
       return { content: [{ type: 'text', text: `已说（${JSON.stringify(r).slice(0, 160)}）` }] };
     } catch (err) {
@@ -276,6 +281,119 @@ server.tool(
       }
       const r = await call('POST', '/window/style', body, 10_000);
       return { content: [{ type: 'text', text: `已调整：${JSON.stringify(r).slice(0, 160)}` }] };
+    } catch (err) {
+      return { content: [{ type: 'text', text: failText(err) }], isError: true };
+    }
+  },
+);
+
+/** sense_view_upload —— 安全只读查看用户在浮窗上传/粘贴的图片（仅限网关 /uploads/ 目录，不触碰本机其他文件）。 */
+server.tool(
+  'sense_view_upload',
+  '查看用户在浮窗里 Ctrl+V 粘贴或上传的图片（安全只读，仅限感官网关 /uploads/ 下的单层文件名）。',
+  {
+    filename: z.string().min(1).describe('网关上传文件名，例如 1795967304309_c5670db2.png'),
+  },
+  async ({ filename }) => {
+    const clean = String(filename || '').trim().replace(/^\/?uploads\//, '');
+    if (!/^[A-Za-z0-9._-]+$/.test(clean)) {
+      return { content: [{ type: 'text', text: '非法文件名（仅允许单层上传图片名）' }], isError: true };
+    }
+    try {
+      const ac = new AbortController();
+      const t = setTimeout(() => ac.abort(), 12_000);
+      try {
+        const res = await fetch(`${BASE}/uploads/${encodeURIComponent(clean)}`, { signal: ac.signal });
+        if (!res.ok) {
+          return { content: [{ type: 'text', text: `读取图片失败：HTTP ${res.status}` }], isError: true };
+        }
+        const mimeType = (res.headers.get('content-type') || 'image/png').split(';')[0].trim();
+        // 只收图片：网关是本地服务，但 content-type 仍然不可信（可能是 text/html 之类）
+        if (!/^image\//i.test(mimeType)) {
+          return { content: [{ type: 'text', text: `不是图片（content-type=${mimeType}），已拒绝` }], isError: true };
+        }
+        const buf = Buffer.from(await res.arrayBuffer());
+        // 上限 8MB：base64 会膨胀 1/3，再大就既吃内存又吃上下文预算
+        const MAX_BYTES = 8 * 1024 * 1024;
+        if (buf.length > MAX_BYTES) {
+          return {
+            content: [{
+              type: 'text',
+              text: `图片 ${(buf.length / 1024 / 1024).toFixed(1)}MB，超过 ${MAX_BYTES / 1024 / 1024}MB 上限，已拒绝（先压缩再传）`,
+            }],
+            isError: true,
+          };
+        }
+        return {
+          content: [
+            { type: 'text', text: `已加载浮窗上传图片 ${clean} (${buf.length} bytes)` },
+            { type: 'image', data: buf.toString('base64'), mimeType },
+          ],
+        };
+      } finally {
+        clearTimeout(t);
+      }
+    } catch (err) {
+      return { content: [{ type: 'text', text: failText(err) }], isError: true };
+    }
+  },
+);
+
+/**
+ * sense_frame —— 看屏幕（走网关 `/frame`，0.4.1+ 支持「挑变化最大的几帧拼一张」）。
+ *
+ * 为什么不让肥鱼继续用老的 see_now：
+ * 那套会拉起 window.py 弹窗（一被唤醒就弹），而且窗口/语音是绑在一起的。
+ * 这里只要一张图，走 HTTP 就行，零弹窗。
+ *
+ * token 口径（和 see-now 一致，42px 一格）：
+ *   798×462 ≈ 222 token（4–6 帧拼图）
+ *   720×405 ≈ 192 token（更省，格子小一点）
+ * 带 region 时是局部裁剪，适合读小字（整屏压到 399×231 之后字就糊了）。
+ */
+server.tool(
+  'sense_frame',
+  '看屏幕：抓当前一帧，或把变化最大的几帧拼成一张（走感官网关 /frame，省 token）。',
+  {
+    frames: z.number().min(1).max(6).optional().describe('拼几帧，默认 4；1 = 只抓当前一帧'),
+    region: z.string().optional().describe('只看一块：x,y,w,h（屏幕物理像素，用来读小字）'),
+    width: z.number().optional().describe('画布宽，默认 798'),
+    height: z.number().optional().describe('画布高，默认 462'),
+  },
+  async ({ frames, region, width, height }) => {
+    const n = Math.min(6, Math.max(1, Math.trunc(Number(frames) || 4)));
+    const w = Math.max(200, Math.min(1600, Math.trunc(Number(width) || 798)));
+    const h = Math.max(120, Math.min(1200, Math.trunc(Number(height) || 462)));
+    const qs = new URLSearchParams({
+      pack: 'grid',
+      frames: String(n),
+      cols: '2',
+      w: String(w),
+      h: String(h),
+      base64: '1',
+    });
+    if (region) qs.set('region', String(region).trim());
+    try {
+      const data = await call('GET', `/frame?${qs.toString()}`, undefined, 30_000);
+      if (!data?.ok || !data?.base64) {
+        return {
+          content: [{ type: 'text', text: `抓屏失败：${JSON.stringify(data).slice(0, 200)}` }],
+          isError: true,
+        };
+      }
+      const list = Array.isArray(data.frames) ? data.frames : [];
+      const meta = list
+        .map((f) => `${f.time ?? '?'}${Number.isFinite(Number(f.diff)) ? `(Δ${Number(f.diff).toFixed(2)})` : ''}`)
+        .join(' / ');
+      const head = `${data.width}x${data.height} · 约 ${data.token_est ?? '?'} token · ${list.length} 帧`
+        + (meta ? ` · ${meta}` : '')
+        + (region ? ` · 局部 ${region}` : '');
+      return {
+        content: [
+          { type: 'text', text: head },
+          { type: 'image', data: String(data.base64), mimeType: 'image/jpeg' },
+        ],
+      };
     } catch (err) {
       return { content: [{ type: 'text', text: failText(err) }], isError: true };
     }

@@ -1,0 +1,49 @@
+{
+  "name": "speakdock",
+  "version": "0.5.0",
+  "description": "SpeakDock — Cross-host local live voice & screen companion floating dock for DeepSeek Harness (DSH), Antigravity, and MCP AI agents (Windows 10/11).",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "mcp",
+    "voice",
+    "tts",
+    "asr",
+    "screen-companion",
+    "multi-agent",
+    "windows"
+  ],
+  "type": "module",
+  "main": "./plugins/dsh/mcp-sense.js",
+  "bin": {
+    "speakdock-mcp": "./plugins/dsh/mcp-sense.js"
+  },
+  "files": [
+    "plugins/dsh/mcp-sense.js",
+    "gateway",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "API.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "zod": "^3.23.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "icon": "./icon.svg"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gggoe/SpeakDock.git"
+  },
+  "homepage": "https://github.com/gggoe/SpeakDock#readme"
+}

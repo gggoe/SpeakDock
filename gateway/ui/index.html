@@ -2370,7 +2370,7 @@ async function loadStorage() {
     const inp = $('dataDirInput');
     if (document.activeElement !== inp) {
       inp.value = d.custom_data_dir || '';
-      inp.placeholder = `默认：${d.default_dir || 'D:\\tools\\sense-gateway'}`;
+      inp.placeholder = `默认：${d.default_dir || '网关安装目录'}`;
     }
     $('autoCleanToggle').checked = Boolean(d.auto_clean_enabled);
     const daysVal = String(d.auto_clean_days || 7);
