@@ -19,6 +19,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -69,13 +71,159 @@ async function call(method, pathAndQuery, body, timeoutMs) {
   }
 }
 
-/** 统一的失败话术：网关没起是**最常见**的情况，别让它看起来像模型出错。 */
+const USER_CLOSED_FILE = path.join(os.homedir(), '.speakdock', 'user-closed.json');
+const USER_CLOSED_HARD_COOLDOWN_SEC = 60;
+const USER_CLOSED_LOCK_SEC = 300;      // 5 分钟后不再自动拉起，需用户手动重开
+const USER_CLOSED_RESET_SEC = 1800;    // 30 分钟后自然过期
+const MAX_AUTO_OPENS_PER_10MIN = 2;
+
+function readUserClosedState() {
+  try {
+    if (!fs.existsSync(USER_CLOSED_FILE)) return { closed_at: null, auto_open_times: [] };
+    const raw = fs.readFileSync(USER_CLOSED_FILE, 'utf8').replace(/^\uFEFF/, '');
+    const data = JSON.parse(raw);
+    return {
+      closed_at: Number(data?.closed_at) || null,
+      auto_open_times: Array.isArray(data?.auto_open_times) ? data.auto_open_times.map(Number).filter(Number.isFinite) : [],
+    };
+  } catch {
+    return { closed_at: null, auto_open_times: [] };
+  }
+}
+
+function recordAutoOpenTime() {
+  try {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const st = readUserClosedState();
+    const recent = st.auto_open_times.filter((t) => (nowSec - t) <= 600);
+    recent.push(nowSec);
+    fs.mkdirSync(path.dirname(USER_CLOSED_FILE), { recursive: true });
+    fs.writeFileSync(USER_CLOSED_FILE, JSON.stringify({ closed_at: st.closed_at, auto_open_times: recent }, null, 2), 'utf8');
+  } catch {}
+}
+
+/** 统一的失败话术：网关没起时结合共享冷却文件返回清晰契约文案。 */
 function failText(err) {
   const msg = String(err?.message ?? err);
+  if (/手动关闭浮窗|已达自动拉起上限|网关已停止/.test(msg)) return msg;
   if (/ECONNREFUSED|fetch failed|无法连接/i.test(msg)) {
+    const st = readUserClosedState();
+    if (st.closed_at) {
+      const ago = Math.max(0, Math.floor(Date.now() / 1000) - st.closed_at);
+      if (ago < USER_CLOSED_RESET_SEC) {
+        return `感官网关已停止（用户于 ${ago} 秒前手动关闭了浮窗）。如需重新启用，请由用户手动打开浮窗或显式要求重开。`;
+      }
+    }
     return `感官网关没在跑（${BASE}）。启动：首次使用请先运行 SpeakDock 的 gateway/scripts/setup.ps1 完成环境初始化，再运行 gateway/scripts/open-window.ps1 启动本机网关与浮窗。`;
   }
   return `感官网关调用失败：${msg}`;
+}
+
+function findGatewayDirs() {
+  const dirs = [];
+  if (process.env.SENSE_GATEWAY_HOME) dirs.push(process.env.SENSE_GATEWAY_HOME);
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    dirs.push(path.resolve(here, '../../gateway'));
+    dirs.push(path.resolve(here, '../../../gateway'));
+  } catch {}
+  dirs.push('D:\\tools\\sense-gateway');
+  return [...new Set(dirs)].filter((d) => {
+    try { return fs.existsSync(path.join(d, 'gateway.py')); } catch { return false; }
+  });
+}
+
+function checkAutoOpenAllowed(humanInitiated = false) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const st = readUserClosedState();
+  const recentOpens = st.auto_open_times.filter((t) => (nowSec - t) <= 600);
+  if (recentOpens.length >= MAX_AUTO_OPENS_PER_10MIN) {
+    return {
+      allowed: false,
+      reason: `感官网关已达自动拉起上限（10 分钟内已自动启动 ${recentOpens.length} 次），为避免打扰已锁定，请由用户手动打开浮窗。`,
+    };
+  }
+  if (st.closed_at) {
+    const ago = nowSec - st.closed_at;
+    if (ago >= 0 && ago < USER_CLOSED_HARD_COOLDOWN_SEC) {
+      return {
+        allowed: false,
+        reason: `感官网关已由用户于 ${ago} 秒前手动关闭浮窗退出（60 秒硬冷却期内拒绝自动重开，还剩 ${USER_CLOSED_HARD_COOLDOWN_SEC - ago} 秒）。`,
+      };
+    }
+    if (ago >= USER_CLOSED_HARD_COOLDOWN_SEC && ago < USER_CLOSED_LOCK_SEC && !humanInitiated) {
+      return {
+        allowed: false,
+        reason: `感官网关已停止（用户 ${ago} 秒前手动关闭浮窗），5 分钟内仅允许人触发的显式请求拉起。`,
+      };
+    }
+    if (ago >= USER_CLOSED_LOCK_SEC && ago < USER_CLOSED_RESET_SEC) {
+      return {
+        allowed: false,
+        reason: `感官网关已停止（用户 ${Math.round(ago / 60)} 分钟前手动关闭浮窗），如需恢复请由用户手动打开浮窗。`,
+      };
+    }
+  }
+  return { allowed: true };
+}
+
+async function ensureGatewayWithWindow(humanInitiated = false) {
+  const check = checkAutoOpenAllowed(humanInitiated);
+  if (!check.allowed) {
+    throw new Error(check.reason);
+  }
+  const dirs = findGatewayDirs();
+  if (!dirs.length) return false;
+  const gwDir = dirs[0];
+  const startPs1 = path.join(gwDir, 'scripts', 'start-gateway.ps1');
+  try {
+    if (fs.existsSync(startPs1)) {
+      const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', startPs1], {
+        cwd: gwDir,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+    } else {
+      const pyw = fs.existsSync('D:\\tools\\python\\pythonw.exe') ? 'D:\\tools\\python\\pythonw.exe' : 'pythonw.exe';
+      const child = spawn(pyw, [path.join(gwDir, 'gateway.py')], {
+        cwd: gwDir,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+    }
+  } catch {
+    return false;
+  }
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 350));
+    try {
+      const h = await call('GET', '/health', undefined, 1500);
+      if (h?.ok) {
+        recordAutoOpenTime();
+        try { await call('POST', '/window/open', { topmost: true }, 5000); } catch {}
+        return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
+/** 仅用于显式人触发的感官请求：网关未起时按分级退避策略拉起并弹出浮窗，后台轮询禁止调用此函数。 */
+async function callSensory(method, pathAndQuery, body, timeoutMs, { humanInitiated = true } = {}) {
+  try {
+    return await call(method, pathAndQuery, body, timeoutMs);
+  } catch (err) {
+    const msg = String(err?.message ?? err);
+    if (!/ECONNREFUSED|fetch failed|无法连接/i.test(msg)) throw err;
+    const launched = await ensureGatewayWithWindow(humanInitiated);
+    if (!launched) throw err;
+    return await call(method, pathAndQuery, body, timeoutMs);
+  }
 }
 
 function readMcpVersion() {
@@ -110,6 +258,7 @@ server.tool(
     const since = Number.isFinite(after_seq) ? Number(after_seq) : readCursor(who);
     const seconds = Math.min(60, Math.max(1, Number(timeout_sec) || 25));
     try {
+      // 后台轮询禁止触发自启/弹窗，防止关窗后反复重弹
       const data = await call(
         'GET',
         `/chat/wait?after_seq=${since}&target=${encodeURIComponent(who)}&timeout_sec=${seconds}`,
@@ -179,14 +328,17 @@ server.tool(
     interrupt: z.boolean().optional().describe('是否打断当前正在播的，默认 true'),
     source: z.string().optional()
       .describe("谁的音色/气泡：dsh(大鲸鱼) / feiyu_qq(肥鱼) / antigravity(哈基米)，默认 dsh"),
+    leave: z.boolean().optional()
+      .describe('说完后立即标记下麦（黄灯秒变灰），退出语音会话告别时传 true，默认 false'),
   },
-  async ({ text, display_text, interrupt, source }) => {
+  async ({ text, display_text, interrupt, source, leave }) => {
     try {
-      const r = await call('POST', '/tts', {
+      const r = await callSensory('POST', '/tts', {
         text: String(text),
         display_text: display_text ? String(display_text) : String(text),
         interrupt: interrupt !== false,
         record_chat: true,
+        leave_loop: leave === true,
         // 网关按 source 分气泡颜色和音色（config.tts_voice_by_source 可再覆盖）。
         // 肥鱼那个会话调这个工具时传 feiyu_qq，才能用她自己的头像和嗓子。
         source: String(source || 'dsh').trim() || 'dsh',
@@ -368,14 +520,21 @@ server.tool(
  */
 server.tool(
   'sense_frame',
-  '看屏幕：抓当前一帧，或把变化最大的几帧拼成一张（走感官网关 /frame，省 token）。',
+  '看屏幕：抓当前一帧，或按时间跨度+变化量把最关键的几帧拼成一张（走感官网关 /frame，省 token）。',
   {
     frames: z.number().min(1).max(6).optional().describe('拼几帧，默认 4；1 = 只抓当前一帧'),
-    region: z.string().optional().describe('只看一块：x,y,w,h（屏幕物理像素，用来读小字）'),
+    span: z.number().min(5).max(1800).optional().describe('时间跨度（秒，如 60/180/300），在最近 span 秒内按变化量+均匀度选帧，默认 180'),
+    highlight: z.boolean().optional().describe('是否用琥珀色框+★标出变化最大的历史帧，默认 false'),
+    stamp: z.boolean().optional().describe('是否在每帧左上角打时间戳水印，默认 true'),
+    use_region: z.boolean().optional().describe('是否显式套用用户在浮窗中框选的固定观察区域，默认 false（全屏）'),
+    adaptive: z.boolean().optional().describe('画面基本静止时是否自动降帧以提升清晰度，默认 true；传 false 强制满格'),
+    open_window: z.boolean().optional().describe('网关未起或浮窗未开时是否显式弹出浮窗，默认 false（后台截屏不主动弹窗打扰）'),
+    region: z.string().optional().describe('临时覆盖观察区域：x,y,w,h（支持物理像素或 0~1 归一化比例，用来读小字）'),
     width: z.number().optional().describe('画布宽，默认 798'),
     height: z.number().optional().describe('画布高，默认 462'),
+    max_bytes: z.number().min(10000).max(5000000).optional().describe('可选体积上限（字节），超出自动降低 JPEG 质量'),
   },
-  async ({ frames, region, width, height }) => {
+  async ({ frames, span, highlight, stamp, use_region, adaptive, open_window, region, width, height, max_bytes }) => {
     const n = Math.min(6, Math.max(1, Math.trunc(Number(frames) || 4)));
     const w = Math.max(200, Math.min(1600, Math.trunc(Number(width) || 798)));
     const h = Math.max(120, Math.min(1200, Math.trunc(Number(height) || 462)));
@@ -387,9 +546,18 @@ server.tool(
       h: String(h),
       base64: '1',
     });
+    if (Number.isFinite(Number(span)) && Number(span) > 0) qs.set('span', String(Number(span)));
+    if (highlight) qs.set('highlight', '1');
+    if (stamp === false) qs.set('stamp', '0');
+    if (use_region === true) qs.set('use_region', '1');
+    if (adaptive === false) qs.set('adaptive', '0');
+    if (open_window === true) qs.set('open_window', '1');
+    if (Number.isFinite(Number(max_bytes)) && Number(max_bytes) > 0) qs.set('max_bytes', String(Math.trunc(Number(max_bytes))));
     if (region) qs.set('region', String(region).trim());
     try {
-      const data = await call('GET', `/frame?${qs.toString()}`, undefined, 30_000);
+      const data = open_window === true
+        ? await callSensory('GET', `/frame?${qs.toString()}`, undefined, 30_000, { humanInitiated: true })
+        : await call('GET', `/frame?${qs.toString()}`, undefined, 30_000);
       if (!data?.ok || !data?.base64) {
         return {
           content: [{ type: 'text', text: `抓屏失败：${JSON.stringify(data).slice(0, 200)}` }],
@@ -398,11 +566,11 @@ server.tool(
       }
       const list = Array.isArray(data.frames) ? data.frames : [];
       const meta = list
-        .map((f) => `${f.time ?? '?'}${Number.isFinite(Number(f.diff)) ? `(Δ${Number(f.diff).toFixed(2)})` : ''}`)
+        .map((f) => `${f.highlight ? '★' : ''}${f.time ?? '?'}${Number.isFinite(Number(f.diff)) ? `(Δ${Number(f.diff).toFixed(2)})` : ''}`)
         .join(' / ');
       const head = `${data.width}x${data.height} · 约 ${data.token_est ?? '?'} token · ${list.length} 帧`
         + (meta ? ` · ${meta}` : '')
-        + (region ? ` · 局部 ${region}` : '');
+        + (region ? ` · 局部 ${region}` : (data.region_applied ? ` · 选区 ${data.region_applied.join(',')}` : ''));
       return {
         content: [
           { type: 'text', text: head },

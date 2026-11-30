@@ -25,6 +25,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import os
 import queue
 import re
@@ -74,7 +75,64 @@ HOSTS_FILE = BASE_DIR / "hosts.json"
 VOLC_FILE = BASE_DIR / "volc_voices.json"
 CHAT_FILE = DATA_DIR / "chat.jsonl"
 LOG_FILE = BASE_DIR / "gateway.log"
-ASR_MODELS_DIR = Path(os.environ.get("SENSE_ASR_MODELS", str(BASE_DIR / "asr-models")))
+USER_CLOSED_FILE = Path.home() / ".speakdock" / "user-closed.json"
+LEGACY_USER_CLOSED_FILE = BASE_DIR / ".user_closed_ts"
+
+
+def _read_user_closed_state() -> dict[str, Any]:
+    try:
+        if USER_CLOSED_FILE.is_file():
+            data = json.loads(USER_CLOSED_FILE.read_text(encoding="utf-8-sig"))
+            if isinstance(data, dict):
+                return {
+                    "closed_at": int(data.get("closed_at") or 0) or None,
+                    "auto_open_times": [int(x) for x in (data.get("auto_open_times") or []) if isinstance(x, (int, float))],
+                }
+    except Exception:
+        pass
+    return {"closed_at": None, "auto_open_times": []}
+
+
+def _write_user_closed_state(closed_at: int | None = None, auto_open_times: list[int] | None = None) -> None:
+    try:
+        USER_CLOSED_FILE.parent.mkdir(parents=True, exist_ok=True)
+        cur = _read_user_closed_state()
+        if closed_at is not None:
+            cur["closed_at"] = closed_at
+        if auto_open_times is not None:
+            cur["auto_open_times"] = auto_open_times
+        USER_CLOSED_FILE.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _clear_user_closed_state() -> None:
+    try:
+        USER_CLOSED_FILE.unlink(missing_ok=True)
+    except Exception:
+        pass
+    try:
+        LEGACY_USER_CLOSED_FILE.unlink(missing_ok=True)
+    except Exception:
+        pass
+def _resolve_asr_models_dir() -> Path:
+    env_dir = os.environ.get("SENSE_ASR_MODELS", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
+    candidates = [
+        BASE_DIR / "asr-models",
+        BASE_DIR.parent / "asr-models",
+        BASE_DIR.parent / "see-now" / "asr-models",
+        BASE_DIR.parent.parent / "sense-gateway" / "asr-models",
+        BASE_DIR.parent.parent / "see-now" / "asr-models",
+    ]
+    for cand in candidates:
+        if (cand / "model.int8.onnx").is_file() and (cand / "tokens.txt").is_file() and (cand / "silero_vad.onnx").is_file():
+            return cand
+    return BASE_DIR / "asr-models"
+
+
+ASR_MODELS_DIR = _resolve_asr_models_dir()
 
 
 def apply_data_dir(raw_dir: str | None) -> Path:
@@ -139,13 +197,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "tts_max_chars": 220,
     "vad_min_silence": 1.5,
     "vad_min_speech": 0.20,
-    "rms_floor": 0.042,
+    "rms_floor": 0.030,
     "barge_in_frames": 4,
     "auto_sleep_sec": 180,
     "online_grace_sec": 180,
+    "watch_pace": "normal",
     "watch_interval_sec": 2.0,
     "watch_threshold": 0.075,
     "watch_cooldown_sec": 20.0,
+    "watch_keepalive_sec": 15.0,
+    "watch_max_wakes": 30,
+    "watch_max_unacked": 3,
+    "watch_region": None,
     "watch_active_notify": False,
     "auto_attach_screen": False,
     "frame_default_width": 798,
@@ -160,6 +223,37 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "data_dir": "",
     "auto_clean_enabled": False,
     "auto_clean_days": 7,
+}
+
+WATCH_PACES: dict[str, dict[str, Any]] = {
+    "calm": {
+        "label": "🌿 舒缓（文档/阅读）",
+        "watch_interval_sec": 3.0,
+        "watch_threshold": 0.11,
+        "watch_cooldown_sec": 35.0,
+        "watch_keepalive_sec": 20.0,
+    },
+    "normal": {
+        "label": "⚖️ 标准（办公/通用）",
+        "watch_interval_sec": 2.0,
+        "watch_threshold": 0.075,
+        "watch_cooldown_sec": 20.0,
+        "watch_keepalive_sec": 15.0,
+    },
+    "dense": {
+        "label": "🔥 密集（视频/调试）",
+        "watch_interval_sec": 1.2,
+        "watch_threshold": 0.05,
+        "watch_cooldown_sec": 10.0,
+        "watch_keepalive_sec": 10.0,
+    },
+    "game": {
+        "label": "🎮 游戏（防动画误报）",
+        "watch_interval_sec": 1.0,
+        "watch_threshold": 0.12,
+        "watch_cooldown_sec": 18.0,
+        "watch_keepalive_sec": 12.0,
+    },
 }
 
 # 喊名字自动路由正则：严格只匹配【句首呼唤】，避免句中提到"在 DSH 里做插件"误切焦点！
@@ -425,21 +519,37 @@ class ChatStore:
         with self._lock:
             return self._waiters > 0
 
-    def waiters_snapshot(self, grace_sec: float = 180.0) -> tuple[dict[str, int], list[str]]:
+    def waiters_snapshot(self, grace_sec: float = 180.0, idle_grace_sec: float = 25.0) -> tuple[dict[str, int], list[str]]:
         now = time.monotonic()
         with self._lock:
             counts = {k: v for k, v in self._waiters_by_target.items() if v > 0}
             online = set(counts.keys())
+            kind_map = getattr(self, "_last_wait_kind_by_target", {})
             for k, ts in list(self._last_wait_by_target.items()):
-                if grace_sec > 0 and (now - ts) <= grace_sec:
+                eff_grace = min(grace_sec, idle_grace_sec) if kind_map.get(k) == "idle" else grace_sec
+                if eff_grace > 0 and (now - ts) <= eff_grace:
                     online.add(k)
             return counts, sorted(online)
+
+    def mark_offline(self, target: str) -> None:
+        t = str(target or "").strip()
+        if not t or t in ("client", "ui_test", "all"):
+            return
+        with self._cond:
+            self._last_wait_by_target.pop(t, None)
+            if hasattr(self, "_last_wait_kind_by_target"):
+                self._last_wait_kind_by_target.pop(t, None)
+            self._cond.notify_all()
+        self.bus.publish("loop_state", {"active": self._waiters > 0, "waiters": self._waiters, "target": t, "offline": True})
 
     def touch_online(self, target: str) -> None:
         t = str(target or "").strip()
         if t and t not in ("client", "ui_test", "all"):
             with self._lock:
                 self._last_wait_by_target[t] = time.monotonic()
+                if not hasattr(self, "_last_wait_kind_by_target"):
+                    self._last_wait_kind_by_target = {}
+                self._last_wait_kind_by_target[t] = "active"
 
     @staticmethod
     def _matches_target(m: dict[str, Any], target: str) -> bool:
@@ -602,6 +712,10 @@ class ChatStore:
             self._waiters += 1
             self._waiters_by_target[target] = self._waiters_by_target.get(target, 0) + 1
             self._last_wait_by_target[target] = time.monotonic()
+            if not hasattr(self, "_last_wait_kind_by_target"):
+                self._last_wait_kind_by_target = {}
+            self._last_wait_kind_by_target[target] = "active"
+            exit_kind = "active"
             self.bus.publish(
                 "loop_state",
                 {"active": True, "waiters": self._waiters, "target": target},
@@ -696,6 +810,7 @@ class ChatStore:
 
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
+                        exit_kind = "idle"
                         return {
                             "ok": True,
                             "status": "idle",
@@ -714,8 +829,10 @@ class ChatStore:
                     and self._stop_token_by_target.get(target, 0) == start_target_stop
                 ):
                     self._last_wait_by_target[target] = time.monotonic()
+                    self._last_wait_kind_by_target[target] = exit_kind
                 else:
                     self._last_wait_by_target.pop(target, None)
+                    self._last_wait_kind_by_target.pop(target, None)
                 self.bus.publish(
                     "loop_state",
                     {"active": self._waiters > 0, "waiters": self._waiters, "target": target},
@@ -769,11 +886,16 @@ class AudioPlayer:
         self._current_source = ""
         self._queue: deque[dict[str, Any]] = deque(maxlen=4)
         self._barge_in_count = 0
+        self._last_play_end_ts = 0.0
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
     @property
     def speaking(self) -> bool:
         return self._speaking
+
+    @property
+    def last_play_end_ts(self) -> float:
+        return self._last_play_end_ts
 
     @property
     def barge_in_count(self) -> int:
@@ -1188,6 +1310,7 @@ class AudioPlayer:
                         self._speaking = False
                         self._current_text = ""
                         self._current_source = ""
+                        self._last_play_end_ts = time.monotonic()
                         if not aborted and self._queue:
                             next_item = self._queue.popleft()
                     self.bus.publish("tts_end", {"text": spoken, "source": source, "aborted": aborted})
@@ -1312,6 +1435,13 @@ class MicListener:
         return self._asr_loaded
 
     @property
+    def asr_models_ok(self) -> bool:
+        return all(
+            (ASR_MODELS_DIR / fn).is_file()
+            for fn in ("model.int8.onnx", "tokens.txt", "silero_vad.onnx")
+        )
+
+    @property
     def speech_active(self) -> bool:
         return self._speech_active
 
@@ -1334,7 +1464,10 @@ class MicListener:
             vad_path = ASR_MODELS_DIR / "silero_vad.onnx"
             for p in (model_path, tokens_path, vad_path):
                 if not p.exists():
-                    raise FileNotFoundError(f"ASR model file missing: {p}")
+                    raise FileNotFoundError(
+                        f"ASR model file missing: {p} "
+                        f"(请先运行 gateway/scripts/setup.ps1 下载语音模型，或设置环境变量 SENSE_ASR_MODELS 指向模型目录)"
+                    )
 
             t0 = time.monotonic()
             log(f"[asr] loading paraformer from {ASR_MODELS_DIR} ...")
@@ -1586,21 +1719,156 @@ class MicListener:
 
 
 class ScreenWatcher:
-    def __init__(self, bus: EventBus, chat: ChatStore, get_config) -> None:
+    IMAGE_PATCH = 14
+    IMAGE_DOWNSAMPLE = 3
+    IMAGE_CELL = IMAGE_PATCH * IMAGE_DOWNSAMPLE  # 42px
+    IMAGE_TOKEN_CAP = 1024
+    IMAGE_UPSCALE_AREA = 544 * 544
+    SPEECH_TAIL_GUARD_SEC = 3.0
+    BLACK_LUMA_THRESHOLD = 8.0
+
+    def __init__(self, bus: EventBus, chat: ChatStore, get_config, player=None, on_config_changed=None) -> None:
         self.bus = bus
         self.chat = chat
         self.get_config = get_config
+        self.player = player
+        self.on_config_changed = on_config_changed
         self._lock = threading.Lock()
         self._running = False
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
-        self._ring: deque[dict[str, Any]] = deque(maxlen=24)
+        self._ring: deque[dict[str, Any]] = deque(maxlen=60)
         self._last_thumb: np.ndarray | None = None
         self._last_notify_ts = 0.0
+        self._last_keepalive_ts = 0.0
+        self._last_diff = 0.0
+        self._last_frame_ts = 0
+        self._total_wakes = 0
+        self._unacked_wakes = 0
+        self._last_seen_user_seq = 0
+        self._paused_reason = ""
         self._frame_ok: bool | None = None
         self._frame_error: str = ""
         self._frame_checked_at: int = 0
         FRAMES_DIR.mkdir(parents=True, exist_ok=True)
+
+    @classmethod
+    def estimate_tokens(cls, width: int, height: int) -> int:
+        """精确估算视觉模型图片 token 消耗（对齐 see-now 42px 网格 + 544x544 下限 + 1024 不动点投影）。"""
+        w = max(1.0, float(width))
+        h = max(1.0, float(height))
+        area = w * h
+        if area < cls.IMAGE_UPSCALE_AREA:
+            s = math.sqrt(cls.IMAGE_UPSCALE_AREA / area)
+            w *= s
+            h *= s
+        max_pixels = cls.IMAGE_TOKEN_CAP * cls.IMAGE_CELL * cls.IMAGE_CELL
+        if w * h > max_pixels:
+            s = math.sqrt(max_pixels / (w * h))
+            w *= s
+            h *= s
+
+        def _grid_tokens(cw: float, ch: float) -> int:
+            cols = max(1, math.ceil(cw / cls.IMAGE_CELL))
+            rows = max(1, math.ceil(ch / cls.IMAGE_CELL))
+            return rows * (cols + 1) + 2
+
+        toks = _grid_tokens(w, h)
+        # 不动点投影：保证在 ceil 网格与换行符计数下不超过 IMAGE_TOKEN_CAP
+        for _ in range(4):
+            if toks <= cls.IMAGE_TOKEN_CAP:
+                break
+            s = math.sqrt((cls.IMAGE_TOKEN_CAP - 2) / float(max(1, toks - 2))) * 0.985
+            w = max(1.0, w * s)
+            h = max(1.0, h * s)
+            toks = _grid_tokens(w, h)
+        return toks
+
+    def reset_wakes(self, reset_total: bool = False) -> None:
+        with self._lock:
+            self._unacked_wakes = 0
+            self._paused_reason = ""
+            self._last_seen_user_seq = self._latest_user_msg_seq()
+            if reset_total:
+                self._total_wakes = 0
+
+    def _latest_user_msg_seq(self) -> int:
+        try:
+            hist = self.chat.history(limit=20)
+            msgs = hist.get("messages") if isinstance(hist, dict) else []
+            for m in reversed(msgs or []):
+                if m.get("role") == "user":
+                    return int(m.get("seq", 0) or 0)
+        except Exception:
+            pass
+        return self._last_seen_user_seq
+
+    @staticmethod
+    def normalize_watch_region(raw: Any) -> list[float] | None:
+        """校验并规范化归一化选区 [rx, ry, rw, rh]（0.0~1.0）。无效或全屏时返回 None。"""
+        if raw is None:
+            return None
+        if isinstance(raw, dict):
+            if raw.get("clear"):
+                return None
+            if "region" in raw:
+                return ScreenWatcher.normalize_watch_region(raw.get("region"))
+            vals = [raw.get("x"), raw.get("y"), raw.get("w"), raw.get("h")]
+        elif isinstance(raw, (list, tuple)) and len(raw) == 4:
+            vals = list(raw)
+        else:
+            return None
+        try:
+            rx, ry, rw, rh = [float(v) for v in vals]
+        except (TypeError, ValueError):
+            return None
+        if rw <= 0.02 or rh <= 0.02:
+            return None
+        rx = max(0.0, min(0.98, rx))
+        ry = max(0.0, min(0.98, ry))
+        rw = max(0.02, min(1.0 - rx, rw))
+        rh = max(0.02, min(1.0 - ry, rh))
+        if rx <= 0.005 and ry <= 0.005 and rw >= 0.99 and rh >= 0.99:
+            return None
+        return [round(rx, 4), round(ry, 4), round(rw, 4), round(rh, 4)]
+
+    def get_meta(self) -> dict[str, Any]:
+        cfg = self.get_config()
+        with self._lock:
+            ring_cnt = len(self._ring)
+            ring_cap = self._ring.maxlen or 60
+            if ring_cnt >= 2:
+                span_cov = max(0.0, (self._ring[-1]["ts"] - self._ring[0]["ts"]) / 1000.0)
+            else:
+                span_cov = 0.0
+            last_diff = round(self._last_diff, 4)
+            last_ts = self._last_frame_ts
+            total_w = self._total_wakes
+            unacked_w = self._unacked_wakes
+            paused_r = self._paused_reason
+            running = self._running
+        fw = int(cfg.get("frame_default_width", 798) or 798)
+        fh = max(180, int(round(fw * 9 / 16)))
+        return {
+            "ok": True,
+            "watch_running": running,
+            "active_notify": bool(cfg.get("watch_active_notify", False)),
+            "pace": str(cfg.get("watch_pace", "normal") or "normal"),
+            "paces": {k: {"label": v["label"], **{pk: pv for pk, pv in v.items() if pk != "label"}} for k, v in WATCH_PACES.items()},
+            "ring_count": ring_cnt,
+            "ring_capacity": ring_cap,
+            "span_covered_sec": round(span_cov, 1),
+            "last_diff": last_diff,
+            "last_frame_ts": last_ts,
+            "total_wakes": total_w,
+            "max_wakes": int(cfg.get("watch_max_wakes", 30) or 30),
+            "unacked_wakes": unacked_w,
+            "max_unacked": int(cfg.get("watch_max_unacked", 3) or 3),
+            "paused_reason": paused_r,
+            "watch_region": self.normalize_watch_region(cfg.get("watch_region")),
+            "token_est_single": self.estimate_tokens(fw, fh),
+            "token_est_grid": self.estimate_tokens(798, 462),
+        }
 
     @property
     def frame_ok(self) -> bool | None:
@@ -1768,31 +2036,118 @@ class ScreenWatcher:
         self._cached_font = ImageFont.load_default()
         return self._cached_font
 
-    def _stamp_tile(self, tile: Image.Image, label: str) -> Image.Image:
+    def _stamp_tile(self, tile: Image.Image, label: str, highlight: bool = False) -> Image.Image:
         out = tile.copy()
         draw = ImageDraw.Draw(out, "RGBA")
         font = self._load_stamp_font(13)
-        bbox = draw.textbbox((0, 0), label, font=font)
+        text = f"★ {label}" if highlight else label
+        bbox = draw.textbbox((0, 0), text, font=font)
         tw = max(48, bbox[2] - bbox[0])
         th = max(14, bbox[3] - bbox[1])
         pad_x, pad_y = 6, 3
-        draw.rectangle([(3, 3), (3 + tw + pad_x * 2, 3 + th + pad_y * 2)], fill=(0, 0, 0, 205))
-        draw.text((3 + pad_x, 3 + pad_y - 1), label, font=font, fill=(255, 255, 255, 250))
+        bg_fill = (180, 95, 6, 225) if highlight else (0, 0, 0, 205)
+        draw.rectangle([(3, 3), (3 + tw + pad_x * 2, 3 + th + pad_y * 2)], fill=bg_fill)
+        draw.text((3 + pad_x, 3 + pad_y - 1), text, font=font, fill=(255, 255, 255, 255))
+        if highlight:
+            w_im, h_im = out.size
+            for b in range(3):
+                draw.rectangle([(b, b), (w_im - 1 - b, h_im - 1 - b)], outline=(245, 158, 11, 240))
         return out
 
-    def _crop_region(self, img: Image.Image, region: tuple[int, int, int, int] | None, full_size: tuple[int, int] | None = None) -> Image.Image:
-        if not region:
+    def _crop_region(
+        self,
+        img: Image.Image,
+        region: tuple[float, float, float, float] | list[float] | None,
+        full_size: tuple[int, int] | None = None,
+    ) -> Image.Image:
+        if not region or len(region) != 4:
             return img
-        rx, ry, rw, rh = region
-        if full_size and full_size[0] > 0 and full_size[1] > 0 and full_size != img.size:
-            sx = img.width / float(full_size[0])
-            sy = img.height / float(full_size[1])
-            rx, ry, rw, rh = int(rx * sx), int(ry * sy), int(rw * sx), int(rh * sy)
-        x1 = max(0, min(img.width - 1, rx))
-        y1 = max(0, min(img.height - 1, ry))
-        x2 = max(x1 + 1, min(img.width, x1 + max(1, rw)))
-        y2 = max(y1 + 1, min(img.height, y1 + max(1, rh)))
+        rx, ry, rw, rh = [float(v) for v in region]
+        # 归一化坐标 (0.0~1.0)
+        is_norm = (0.0 <= rx <= 1.0 and 0.0 <= ry <= 1.0 and 0.0 < rw <= 1.0 and 0.0 < rh <= 1.0 and (rw <= 1.0 and rh <= 1.0) and not (rw > 1.0 or rh > 1.0 or rx > 1.0 or ry > 1.0))
+        # 严格区分像素 (例如 100,200,800,600) 与归一化 (例如 0.1,0.2,0.5,0.5)
+        if is_norm and (rx < 1.0 and ry < 1.0 and (rw < 1.0 or rh < 1.0 or (rx > 0.0 or ry > 0.0))):
+            x1 = int(round(rx * img.width))
+            y1 = int(round(ry * img.height))
+            x2 = int(round((rx + rw) * img.width))
+            y2 = int(round((ry + rh) * img.height))
+        else:
+            irx, iry, irw, irh = int(rx), int(ry), int(rw), int(rh)
+            if full_size and full_size[0] > 0 and full_size[1] > 0 and full_size != img.size:
+                sx = img.width / float(full_size[0])
+                sy = img.height / float(full_size[1])
+                irx, iry, irw, irh = int(irx * sx), int(iry * sy), int(irw * sx), int(irh * sy)
+            x1 = irx
+            y1 = iry
+            x2 = irx + max(1, irw)
+            y2 = iry + max(1, irh)
+        x1 = max(0, min(img.width - 1, x1))
+        y1 = max(0, min(img.height - 1, y1))
+        x2 = max(x1 + 1, min(img.width, x2))
+        y2 = max(y1 + 1, min(img.height, y2))
         return img.crop((x1, y1, x2, y2))
+
+    @staticmethod
+    def _select_span_frames(
+        ring_copy: list[dict[str, Any]],
+        n_hist: int,
+        span_sec: float,
+        now_ms: int,
+    ) -> list[dict[str, Any]]:
+        """时间跨度 + 变化量加权选帧：0.5*novelty + 0.3*recency + 0.2*spread，带最小时间间隔保护。"""
+        if not ring_copy or n_hist <= 0:
+            return []
+        eff_span = max(5.0, float(span_sec)) if span_sec and span_sec > 0 else 180.0
+        cutoff_ms = now_ms - int(eff_span * 1000.0)
+        cands = [item for item in ring_copy if item["ts"] >= cutoff_ms]
+        if not cands:
+            cands = list(ring_copy)
+        if len(cands) <= n_hist:
+            return sorted(cands, key=lambda x: x["ts"])
+
+        # 归一化 novelty（排除首帧 diff=1.0 失真：仅在多帧存在时平滑）
+        raw_diffs = [max(0.0, float(c.get("diff", 0.0))) for c in cands]
+        max_diff = max(raw_diffs) if raw_diffs else 1.0
+        if max_diff <= 1e-6:
+            max_diff = 1.0
+        tau_ms = max(1000.0, (eff_span * 1000.0) / 3.0)
+        min_gap_ms = (eff_span * 1000.0 / float(max(1, n_hist))) * 0.45
+
+        chosen: list[dict[str, Any]] = []
+        chosen_ids: set[int] = set()
+
+        # 1) 保底选入变化量最大的关键事件帧
+        peak_idx = max(range(len(cands)), key=lambda i: raw_diffs[i])
+        chosen.append(cands[peak_idx])
+        chosen_ids.add(peak_idx)
+
+        # 2) 贪心迭代选足 n_hist 帧
+        while len(chosen) < n_hist:
+            best_i = -1
+            best_score = -1.0
+            for pass_relax in (False, True):
+                for i, c in enumerate(cands):
+                    if i in chosen_ids:
+                        continue
+                    age_ms = max(0.0, float(now_ms - c["ts"]))
+                    min_dist = min(abs(c["ts"] - ch["ts"]) for ch in chosen)
+                    if not pass_relax and min_dist < min_gap_ms and raw_diffs[i] < 0.18:
+                        continue
+                    novelty = raw_diffs[i] / max_diff
+                    recency = math.exp(-age_ms / tau_ms)
+                    spread = min(1.0, min_dist / max(1.0, eff_span * 1000.0 / float(max(1, n_hist))))
+                    score = 0.5 * novelty + 0.3 * recency + 0.2 * spread
+                    if score > best_score:
+                        best_score = score
+                        best_i = i
+                if best_i >= 0:
+                    break
+            if best_i < 0:
+                break
+            chosen.append(cands[best_i])
+            chosen_ids.add(best_i)
+
+        return sorted(chosen, key=lambda x: x["ts"])
 
     def _grid_rects(self, count: int, cw: int, ch: int) -> list[tuple[int, int, int, int]]:
         """零黑块自适应网格：任意 1..6 帧都 100% 铺满画布，奇数帧让最新实时帧跨两列放大。"""
@@ -1838,15 +2193,28 @@ class ScreenWatcher:
         quality: int = 75,
         strip: bool = False,
         pack: str = "single",
-        frames: int = 4,
+        frames: int = 6,
         cols: int = 2,
         w: int = 798,
         h: int = 462,
-        region: tuple[int, int, int, int] | None = None,
+        region: tuple[float, float, float, float] | list[float] | None = None,
         include_base64: bool = False,
+        span: float = 0.0,
+        stamp: bool = True,
+        highlight: bool = False,
+        use_region: bool = False,
+        max_bytes: int = 0,
+        adaptive: bool = True,
     ) -> dict[str, Any]:
         ts = int(time.time() * 1000)
+        cfg = self.get_config()
+        eff_region: tuple[float, float, float, float] | list[float] | None = region
+        if eff_region is None and use_region:
+            eff_region = self.normalize_watch_region(cfg.get("watch_region"))
+
         frame_meta: list[dict[str, Any]] = []
+        ring_count_snap = 0
+        adaptive_reduced = False
 
         if pack == "grid":
             n_frames = max(1, min(6, int(frames)))
@@ -1854,40 +2222,93 @@ class ScreenWatcher:
             canvas_h = max(180, min(1200, int(h)))
 
             with self._lock:
+                ring_count_snap = len(self._ring)
                 ring_copy = [
-                    {"ts": item["ts"], "img": item["img"].copy(), "diff": float(item.get("diff", 0.0))}
+                    {
+                        "ts": item["ts"],
+                        "img": item["img"].copy(),
+                        "diff": float(item.get("diff", 0.0)),
+                        "is_bootstrap": bool(item.get("is_bootstrap", False)),
+                    }
                     for item in self._ring
                 ]
-            raw_fresh = self._capture_pil(monitor=monitor, max_width=0 if region else max(canvas_w, 798))
-            full_size = raw_fresh.size if region else None
-            fresh_img = self._crop_region(raw_fresh, region) if region else raw_fresh
-            fresh_item = {"ts": ts, "img": fresh_img, "diff": 1.0}
+            raw_fresh = self._capture_pil(monitor=monitor, max_width=0 if eff_region else max(canvas_w, 798))
+            full_size = raw_fresh.size if eff_region else None
+            fresh_img = self._crop_region(raw_fresh, eff_region) if eff_region else raw_fresh
+            fresh_item = {"ts": ts, "img": fresh_img, "diff": 1.0, "is_live": True}
 
-            # 按变化量挑出最关键的 n_frames-1 帧，再按时间顺序排列 + 最新实时帧垫底
             if ring_copy and n_frames > 1:
-                top_hist = sorted(ring_copy, key=lambda x: x["diff"], reverse=True)[: n_frames - 1]
-                hist_items = sorted(top_hist, key=lambda x: x["ts"])
-                if region:
+                eff_span = float(span) if span and span > 0 else 180.0
+                hist_items = self._select_span_frames(ring_copy, n_frames - 1, eff_span, ts)
+                # 静态自适应降帧：排除启动首帧 bootstrap，当真实历史最大 Δ < 0.20 时自动减少重复格数
+                if adaptive and len(hist_items) > 1:
+                    real_diffs = [
+                        float(h.get("diff", 0.0))
+                        for h in hist_items
+                        if not h.get("is_bootstrap") and float(h.get("diff", 0.0)) < 0.999
+                    ]
+                    max_hist_diff = max(real_diffs) if real_diffs else 0.0
+                    if max_hist_diff < 0.03:
+                        hist_items = []
+                        adaptive_reduced = True
+                    elif max_hist_diff < 0.20:
+                        real_cands = [h for h in hist_items if not h.get("is_bootstrap")] or hist_items
+                        peak_one = max(real_cands, key=lambda x: float(x.get("diff", 0.0)))
+                        hist_items = [peak_one]
+                        adaptive_reduced = True
+                if eff_region:
                     for hi in hist_items:
-                        hi["img"] = self._crop_region(hi["img"], region, full_size=full_size)
+                        hi["img"] = self._crop_region(hi["img"], eff_region, full_size=full_size)
                 selected = hist_items + [fresh_item]
             else:
                 selected = [fresh_item]
 
+            # 少帧降尺寸：1~2 帧时不浪费 798x462 大画布
+            if len(selected) == 1 and canvas_w > 672:
+                canvas_w = 672
+                canvas_h = min(canvas_h, 378)
+            elif len(selected) == 2 and canvas_w > 756:
+                canvas_w = 756
+                canvas_h = min(canvas_h, 420)
+
+            peak_hist_idx = -1
+            if highlight and len(selected) > 1:
+                hist_only = selected[:-1]
+                peak_hist_idx = max(range(len(hist_only)), key=lambda i: float(hist_only[i].get("diff", 0.0)))
+
             rects = self._grid_rects(len(selected), canvas_w, canvas_h)
             canvas = Image.new("RGB", (canvas_w, canvas_h), (12, 14, 18))
-            for item, (rx, ry, rw, rh) in zip(selected, rects):
+            for idx_sel, (item, (rx, ry, rw, rh)) in enumerate(zip(selected, rects)):
                 im = self._normalize_dark(item["img"])
                 im = im.resize((rw, rh), Image.Resampling.LANCZOS)
                 t_str = time.strftime("%H:%M:%S", time.localtime(item["ts"] / 1000.0))
-                im = self._stamp_tile(im, t_str)
+                is_peak = idx_sel == peak_hist_idx
+                if stamp:
+                    im = self._stamp_tile(im, t_str, highlight=is_peak)
+                elif is_peak:
+                    draw_hl = ImageDraw.Draw(im, "RGBA")
+                    for b in range(3):
+                        draw_hl.rectangle([(b, b), (rw - 1 - b, rh - 1 - b)], outline=(245, 158, 11, 240))
                 canvas.paste(im, (rx, ry))
-                frame_meta.append({"ts": item["ts"], "time": t_str, "diff": round(item["diff"], 4), "rect": [rx, ry, rw, rh]})
+                frame_meta.append(
+                    {
+                        "ts": item["ts"],
+                        "time": t_str,
+                        "diff": round(float(item.get("diff", 0.0)), 4),
+                        "rect": [rx, ry, rw, rh],
+                        "highlight": is_peak,
+                        "live": bool(item.get("is_live", False)),
+                    }
+                )
             img = canvas
         elif strip:
             with self._lock:
+                ring_count_snap = len(self._ring)
                 recent_imgs = [item["img"].copy() for item in list(self._ring)[-3:]]
             fresh = self._capture_pil(monitor=monitor, max_width=640)
+            if eff_region:
+                fresh = self._crop_region(fresh, eff_region)
+                recent_imgs = [self._crop_region(im, eff_region) for im in recent_imgs]
             if not recent_imgs:
                 imgs = [fresh]
             else:
@@ -1903,9 +2324,11 @@ class ScreenWatcher:
                 x += im.width
             img = canvas
         else:
-            if region:
+            with self._lock:
+                ring_count_snap = len(self._ring)
+            if eff_region:
                 raw_img = self._capture_pil(monitor=monitor, max_width=0)
-                img = self._crop_region(raw_img, region)
+                img = self._crop_region(raw_img, eff_region)
                 if max_width > 0 and img.width > max_width:
                     ratio = max_width / float(img.width)
                     img = img.resize((max_width, max(1, int(img.height * ratio))), Image.Resampling.LANCZOS)
@@ -1913,9 +2336,15 @@ class ScreenWatcher:
             else:
                 img = self._normalize_dark(self._capture_pil(monitor=monitor, max_width=max_width))
 
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=quality, optimize=True)
-        jpeg_bytes = buf.getvalue()
+        eff_q = max(35, min(95, int(quality)))
+        jpeg_bytes = b""
+        while True:
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=eff_q, optimize=True)
+            jpeg_bytes = buf.getvalue()
+            if max_bytes <= 0 or len(jpeg_bytes) <= max_bytes or eff_q <= 35:
+                break
+            eff_q = max(35, eff_q - 10)
 
         fname = f"frame-{ts}.jpg"
         fpath = FRAMES_DIR / fname
@@ -1927,10 +2356,7 @@ class ScreenWatcher:
             pass
         self._cleanup_old_frames()
 
-        # Estimate token cost per see-now 42px tile formula
-        t_rows = (img.height + 41) // 42
-        t_cols = (img.width + 41) // 42
-        token_est = t_rows * (t_cols + 1) + 2
+        token_est = self.estimate_tokens(img.width, img.height)
 
         out: dict[str, Any] = {
             "ok": True,
@@ -1939,11 +2365,17 @@ class ScreenWatcher:
             "width": img.width,
             "height": img.height,
             "bytes": len(jpeg_bytes),
+            "quality_used": eff_q,
             "token_est": token_est,
             "ts": ts,
             "pack": pack,
             "strip": strip,
+            "ring_count": ring_count_snap,
+            "region_applied": list(eff_region) if eff_region else None,
+            "adaptive_reduced": adaptive_reduced,
         }
+        if span and span > 0:
+            out["span_sec"] = float(span)
         if frame_meta:
             out["frames"] = frame_meta
         if include_base64:
@@ -1955,14 +2387,23 @@ class ScreenWatcher:
         with self._lock:
             if active_notify is not None:
                 self.get_config()["watch_active_notify"] = bool(active_notify)
+                if active_notify:
+                    self._unacked_wakes = 0
+                    self._paused_reason = ""
+                    self._last_seen_user_seq = self._latest_user_msg_seq()
             if self._running:
                 return {
                     "ok": True,
                     "running": True,
                     "active_notify": self.get_config().get("watch_active_notify", False),
+                    "meta": self.get_meta(),
                 }
             self._stop_event.clear()
             self._running = True
+            self._total_wakes = 0
+            self._unacked_wakes = 0
+            self._paused_reason = ""
+            self._last_seen_user_seq = self._latest_user_msg_seq()
 
             def _loop() -> None:
                 log("[watch] background ring watcher started")
@@ -1971,37 +2412,115 @@ class ScreenWatcher:
                     {
                         "running": True,
                         "active_notify": self.get_config().get("watch_active_notify", False),
+                        "paused_reason": "",
                     },
                 )
                 try:
                     while not self._stop_event.is_set():
                         cfg = self.get_config()
-                        interval = max(0.5, float(cfg.get("watch_interval_sec", 2.0)))
-                        threshold = float(cfg.get("watch_threshold", 0.075))
-                        cooldown = float(cfg.get("watch_cooldown_sec", 20.0))
+                        interval = max(0.5, float(cfg.get("watch_interval_sec", 2.0) or 2.0))
+                        threshold = float(cfg.get("watch_threshold", 0.075) or 0.075)
+                        cooldown = float(cfg.get("watch_cooldown_sec", 20.0) or 20.0)
+                        keepalive = max(3.0, float(cfg.get("watch_keepalive_sec", 15.0) or 15.0))
+                        max_wakes = max(1, int(cfg.get("watch_max_wakes", 30) or 30))
+                        max_unacked = max(1, int(cfg.get("watch_max_unacked", 3) or 3))
                         notify = bool(cfg.get("watch_active_notify", False))
+                        saved_region = self.normalize_watch_region(cfg.get("watch_region"))
 
                         try:
                             img = self._capture_pil(monitor=1, max_width=960)
-                            th = self._thumb(img)
-                            diff = self._diff(self._last_thumb, th)
+                            # 若用户设定了固定观察选区，diff 检测也聚焦该选区
+                            diff_img = self._crop_region(img, saved_region) if saved_region else img
+                            th = self._thumb(diff_img)
+                            mean_luma = float(th.mean()) * 255.0
+                            if mean_luma < self.BLACK_LUMA_THRESHOLD:
+                                self._stop_event.wait(timeout=interval)
+                                continue
+
+                            is_bootstrap = self._last_thumb is None
+                            diff = 0.0 if is_bootstrap else self._diff(self._last_thumb, th)
                             self._last_thumb = th
+                            now_mono = time.monotonic()
+                            now_ms = int(time.time() * 1000)
 
-                            if diff >= threshold * 0.5 or not self._ring:
+                            need_keepalive = (now_mono - self._last_keepalive_ts) >= keepalive
+                            with self._lock:
+                                self._last_diff = diff
+                                if is_bootstrap or diff >= threshold * 0.5 or not self._ring or need_keepalive:
+                                    self._ring.append(
+                                        {"ts": now_ms, "img": img, "diff": diff, "is_bootstrap": is_bootstrap}
+                                    )
+                                    self._last_frame_ts = now_ms
+                                    if is_bootstrap or need_keepalive or not self._ring:
+                                        self._last_keepalive_ts = now_mono
+
+                            # 用户若有新消息发出，视为已回应，清零未回应计数
+                            cur_user_seq = self._latest_user_msg_seq()
+                            if cur_user_seq > self._last_seen_user_seq:
                                 with self._lock:
-                                    self._ring.append({"ts": int(time.time() * 1000), "img": img, "diff": diff})
+                                    self._last_seen_user_seq = cur_user_seq
+                                    self._unacked_wakes = 0
 
-                            now = time.monotonic()
-                            if notify and diff >= threshold and (now - self._last_notify_ts) >= cooldown:
-                                self._last_notify_ts = now
+                            if notify and diff >= threshold and (now_mono - self._last_notify_ts) >= cooldown:
+                                # 止损阀 1：播音礼让（正在播音或播音刚结束 < 3s 不打扰）
+                                speaking_now = bool(self.player and self.player.speaking)
+                                recent_tts = bool(
+                                    self.player
+                                    and self.player.last_play_end_ts > 0
+                                    and (now_mono - self.player.last_play_end_ts) < self.SPEECH_TAIL_GUARD_SEC
+                                )
+                                if speaking_now or recent_tts:
+                                    self._stop_event.wait(timeout=interval)
+                                    continue
+
+                                # 止损阀 2 & 3：未回应熔断 / 会话上限
+                                pause_reason = ""
+                                with self._lock:
+                                    if self._unacked_wakes >= max_unacked:
+                                        pause_reason = "unacked_limit"
+                                    elif self._total_wakes >= max_wakes:
+                                        pause_reason = "max_wakes"
+                                if pause_reason:
+                                    cfg["watch_active_notify"] = False
+                                    with self._lock:
+                                        self._paused_reason = pause_reason
+                                    if self.on_config_changed:
+                                        try:
+                                            self.on_config_changed()
+                                        except Exception:
+                                            pass
+                                    log(f"[watch] active_notify auto-paused reason={pause_reason} total={self._total_wakes} unacked={self._unacked_wakes}")
+                                    self.bus.publish(
+                                        "watch_state",
+                                        {
+                                            "running": True,
+                                            "active_notify": False,
+                                            "paused_reason": pause_reason,
+                                            "total_wakes": self._total_wakes,
+                                            "unacked_wakes": self._unacked_wakes,
+                                        },
+                                    )
+                                    self.bus.publish("config", {"config": cfg})
+                                    self._stop_event.wait(timeout=interval)
+                                    continue
+
+                                self._last_notify_ts = now_mono
+                                with self._lock:
+                                    self._total_wakes += 1
+                                    self._unacked_wakes += 1
                                 saved = self.grab_frame(monitor=1, max_width=1280, quality=72, strip=False)
-                                log(f"[watch] screen changed diff={diff:.3f} path={saved['path']}")
+                                log(
+                                    f"[watch] screen changed diff={diff:.3f} wakes={self._total_wakes}/{max_wakes} "
+                                    f"unacked={self._unacked_wakes}/{max_unacked} path={saved['path']}"
+                                )
                                 sc_info = {
                                     "path": saved["path"],
                                     "latest_path": saved["latest_path"],
                                     "diff": round(diff, 4),
                                     "target": cfg.get("active_target", "antigravity"),
-                                    "ts": int(time.time() * 1000),
+                                    "ts": now_ms,
+                                    "total_wakes": self._total_wakes,
+                                    "unacked_wakes": self._unacked_wakes,
                                 }
                                 self.chat.notify_screen_changed(sc_info)
                                 self.bus.publish("screen_changed", sc_info)
@@ -2022,6 +2541,7 @@ class ScreenWatcher:
             "ok": True,
             "running": True,
             "active_notify": self.get_config().get("watch_active_notify", False),
+            "meta": self.get_meta(),
         }
 
     def stop(self) -> dict[str, Any]:
@@ -2205,12 +2725,51 @@ class SenseGateway:
         self.chat = ChatStore(self.bus)
         self.player = AudioPlayer(self.bus, self.chat, lambda: self.config)
         self.mic = MicListener(self.bus, self.chat, self.player, self.hosts, lambda: self.config)
-        self.watcher = ScreenWatcher(self.bus, self.chat, lambda: self.config)
+        self.watcher = ScreenWatcher(self.bus, self.chat, lambda: self.config, player=self.player, on_config_changed=self.save_config)
         threading.Thread(target=self._auto_clean_loop, name="storage-cleaner", daemon=True).start()
         threading.Thread(target=self._watch_window_close_loop, name="win-close-watcher", daemon=True).start()
         self.window = FloatingWindowController(DEFAULT_PORT)
+        self._last_auto_open_win_ts = 0.0
+        self._last_sensory_ts = time.monotonic()
         self.started_at = int(time.time() * 1000)
         self.server: ThreadingHTTPServer | None = None
+
+    def touch_sensory(self) -> None:
+        self._last_sensory_ts = time.monotonic()
+
+    def ensure_window_visible(self, reason: str = "sensory") -> None:
+        """隐私可见性保障：绑定浮窗模式下，发生看屏/开麦/陪看采集时若浮窗未打开，自动弹出浮窗告知用户。"""
+        if os.name != "nt" or not bool(self.config.get("close_window_shutdown_gateway", True)):
+            return
+        now = time.monotonic()
+        if (now - self._last_auto_open_win_ts) < 15.0:
+            return
+        try:
+            if self.window._find_hwnds():
+                return
+        except Exception:
+            return
+        now_ts = int(time.time())
+        st = _read_user_closed_state()
+        recent_opens = [t for t in st.get("auto_open_times", []) if (now_ts - t) <= 600]
+        if len(recent_opens) >= 2:
+            log(f"[win] auto-open skipped: reached 10min limit ({len(recent_opens)}/2)")
+            return
+        self._last_auto_open_win_ts = now
+        recent_opens.append(now_ts)
+        _write_user_closed_state(auto_open_times=recent_opens)
+
+        def _open_bg() -> None:
+            try:
+                log(f"[win] auto-opening floating window for sensory access reason={reason}")
+                self.window.open(
+                    topmost=bool(self.config.get("window_default_topmost", True)),
+                    opacity=float(self.config.get("window_default_opacity", 0.92)),
+                )
+            except Exception as e:
+                log(f"[win] auto-open failed: {e}")
+
+        threading.Thread(target=_open_bg, name="win-auto-open", daemon=True).start()
 
     def _load_config(self) -> None:
         loaded = False
@@ -2242,7 +2801,7 @@ class SenseGateway:
             ("# 1. 路由与唤醒", ["active_target", "active_targets", "callout_routing", "dsh_session_id", "feiyu_bridge_url", "feiyu_session_key", "feiyu_surfcore_dir", "online_grace_sec"]),
             ("# 2. 麦克风与 VAD 断句", ["barge_in", "barge_in_frames", "input_device", "output_device", "vad_min_silence", "vad_min_speech", "rms_floor", "auto_sleep_sec"]),
             ("# 3. 语音合成 (TTS)", ["tts_endpoint", "tts_mode", "tts_character", "tts_local_fallback", "tts_voice_by_source", "tts_sr", "tts_max_chars"]),
-            ("# 4. 屏幕与陪看", ["auto_attach_screen", "frame_default_width", "frame_default_quality", "watch_active_notify", "watch_interval_sec", "watch_threshold", "watch_cooldown_sec"]),
+            ("# 4. 屏幕与陪看", ["auto_attach_screen", "frame_default_width", "frame_default_quality", "watch_pace", "watch_active_notify", "watch_interval_sec", "watch_threshold", "watch_cooldown_sec", "watch_keepalive_sec", "watch_max_wakes", "watch_max_unacked", "watch_region"]),
             ("# 5. 浮窗与图片上传", ["window_default_topmost", "window_default_opacity", "close_window_shutdown_gateway", "chat_display_max_chars", "upload_max_dim", "upload_jpeg_quality", "upload_compress_threshold_kb"]),
             ("# 6. 数据存储与清理", ["data_dir", "auto_clean_enabled", "auto_clean_days"]),
         ]
@@ -2272,11 +2831,25 @@ class SenseGateway:
 
     def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
         restart_mic = False
+        # 若切换了陪看节奏预设，先展开该预设的默认参数（允许同次 patch 显式覆盖单项）
+        if "watch_pace" in patch:
+            pace_key = str(patch.get("watch_pace") or "").strip().lower()
+            if pace_key in WATCH_PACES:
+                preset = WATCH_PACES[pace_key]
+                self.config["watch_pace"] = pace_key
+                for pk in ("watch_interval_sec", "watch_threshold", "watch_cooldown_sec", "watch_keepalive_sec"):
+                    if pk not in patch:
+                        self.config[pk] = preset[pk]
         for k, v in patch.items():
             if k in DEFAULT_CONFIG:
+                if k == "watch_region":
+                    self.config[k] = ScreenWatcher.normalize_watch_region(v)
+                    continue
                 if k in ("input_device", "vad_min_silence", "vad_min_speech") and self.config.get(k) != v:
                     restart_mic = True
                 self.config[k] = v
+        if patch.get("watch_active_notify") is True:
+            self.watcher.reset_wakes(reset_total=False)
         # 双向同步 active_targets（多选列表）与 active_target（兼容单选字段）
         if "active_targets" in patch and isinstance(patch["active_targets"], list):
             seen: list[str] = []
@@ -2411,6 +2984,22 @@ class SenseGateway:
                 if hwnds:
                     seen_window = True
                     miss_count = 0
+                    self._last_sensory_ts = time.monotonic()
+                elif not seen_window:
+                    # 无窗模式空闲守恒：绑定浮窗模式下，窗口不可见超过 10 分钟且无感官活动则自动退出
+                    if (
+                        bool(self.config.get("close_window_shutdown_gateway", True))
+                        and (time.monotonic() - self._last_sensory_ts) >= 600.0
+                        and not self.mic.running
+                    ):
+                        log("[win] headless gateway idle >10min without floating window, shutting down cleanly...")
+                        try:
+                            self.bus.publish("gateway_stopping", {"reason": "headless_idle_timeout", "ts": int(time.time() * 1000)})
+                            self.chat.request_stop_loop(reason="headless_idle_timeout", target="all")
+                            time.sleep(0.35)
+                        except Exception:
+                            pass
+                        os._exit(0)
                 elif seen_window:
                     miss_count += 1
                     if miss_count >= 2:
@@ -2419,8 +3008,17 @@ class SenseGateway:
                             miss_count = 0
                             continue
                         log("[win] floating window closed by user, shutting down gateway cleanly...")
+                        _write_user_closed_state(closed_at=int(time.time()))
+                        try:
+                            self.bus.publish("gateway_stopping", {"reason": "window_closed", "ts": int(time.time() * 1000)})
+                        except Exception:
+                            pass
                         try:
                             self.chat.request_stop_loop(reason="window_closed", target="all")
+                        except Exception:
+                            pass
+                        try:
+                            time.sleep(0.35)
                         except Exception:
                             pass
                         try:
@@ -2493,11 +3091,19 @@ class SenseGateway:
             "frame_error": self.watcher.frame_error,
             "mic_running": self.mic.running,
             "asr_loaded": self.mic.asr_loaded,
+            "asr_models_ok": self.mic.asr_models_ok,
+            "asr_models_dir": str(ASR_MODELS_DIR),
             "speech_active": self.mic.speech_active,
             "mic_error": self.mic.last_error,
             "tts_speaking": self.player.speaking,
             "barge_in_count": self.player.barge_in_count,
             "watch_running": self.watcher.running,
+            "watch_pace": str(self.config.get("watch_pace", "normal") or "normal"),
+            "watch_ring_count": len(self.watcher._ring),
+            "watch_region": ScreenWatcher.normalize_watch_region(self.config.get("watch_region")),
+            "window_visible": bool(self.window._find_hwnds()) if os.name == "nt" else False,
+            "user_closed_at": _read_user_closed_state().get("closed_at"),
+            "auto_open_count": len([t for t in _read_user_closed_state().get("auto_open_times", []) if (int(time.time()) - t) <= 600]),
             "config": self.config,
         }
 
@@ -2912,20 +3518,35 @@ def make_handler(gw: SenseGateway):
                     self._send_json(200, gw.list_dsh_sessions())
                 elif parsed.path == "/host/feiyu/sessions":
                     self._send_json(200, gw.list_feiyu_sessions())
+                elif parsed.path == "/frame/meta":
+                    self._send_json(200, gw.watcher.get_meta())
                 elif parsed.path == "/frame":
+                    gw.touch_sensory()
+                    if qs.get("open_window", ["0"])[0] in ("1", "true", "yes"):
+                        gw.ensure_window_visible(reason="frame_explicit")
                     monitor = int(qs.get("monitor", ["1"])[0])
-                    width = int(qs.get("width", ["798"])[0])
-                    quality = int(qs.get("quality", ["75"])[0])
+                    width = int(qs.get("width", [str(gw.config.get("frame_default_width", 798))])[0])
+                    quality = int(qs.get("quality", [str(gw.config.get("frame_default_quality", 75))])[0])
                     strip = qs.get("strip", ["0"])[0] in ("1", "true", "yes")
-                    pack = qs.get("pack", ["single"])[0]
+                    has_frames_param = "frames" in qs
                     frames_n = int(qs.get("frames", ["6"])[0])
+                    if "pack" in qs:
+                        pack = qs.get("pack", ["single"])[0]
+                    else:
+                        pack = "grid" if (has_frames_param and frames_n > 1) else "single"
                     cols_n = int(qs.get("cols", ["2"])[0])
                     grid_w = int(qs.get("w", ["798"])[0])
                     grid_h = int(qs.get("h", ["462"])[0])
+                    span_sec = float(qs.get("span", ["0"])[0] or 0)
+                    stamp = qs.get("stamp", ["1"])[0] not in ("0", "false", "no")
+                    highlight = qs.get("highlight", ["0"])[0] in ("1", "true", "yes")
+                    use_region = qs.get("use_region", ["0"])[0] in ("1", "true", "yes")
+                    adaptive = qs.get("adaptive", ["1"])[0] not in ("0", "false", "no")
+                    max_bytes = int(qs.get("max_bytes", ["0"])[0] or 0)
                     region_param = qs.get("region", [""])[0].strip()
                     region_tuple = None
                     if region_param:
-                        parts = [int(p.strip()) for p in region_param.split(",")]
+                        parts = [float(p.strip()) for p in region_param.split(",")]
                         if len(parts) == 4 and parts[2] > 0 and parts[3] > 0:
                             region_tuple = (parts[0], parts[1], parts[2], parts[3])
                     inc_b64 = qs.get("base64", ["0"])[0] in ("1", "true", "yes")
@@ -2942,6 +3563,12 @@ def make_handler(gw: SenseGateway):
                         h=grid_h,
                         region=region_tuple,
                         include_base64=inc_b64 and not raw,
+                        span=span_sec,
+                        stamp=stamp,
+                        highlight=highlight,
+                        use_region=use_region,
+                        max_bytes=max_bytes,
+                        adaptive=adaptive,
                     )
                     if raw:
                         img_bytes = Path(res["path"]).read_bytes()
@@ -3029,6 +3656,8 @@ def make_handler(gw: SenseGateway):
                 if parsed.path == "/config":
                     self._send_json(200, gw.update_config(body))
                 elif parsed.path == "/mic/start":
+                    gw.touch_sensory()
+                    gw.ensure_window_visible(reason="mic")
                     self._send_json(200, gw.mic.start())
                 elif parsed.path == "/mic/stop":
                     self._send_json(200, gw.mic.stop())
@@ -3051,6 +3680,8 @@ def make_handler(gw: SenseGateway):
                             res["pending_user_messages"] = gw.chat.unread_for(source, int(body["after_seq"]))
                         except Exception:
                             res["pending_user_messages"] = []
+                    if bool(body.get("leave_loop", False)):
+                        gw.chat.mark_offline(source)
                     self._send_json(200 if res.get("ok") else 400, res)
                 elif parsed.path == "/tts/volc/add":
                     try:
@@ -3230,11 +3861,17 @@ def make_handler(gw: SenseGateway):
                     stopped = gw.player.stop(reason=str(body.get("reason", "api")))
                     self._send_json(200, {"ok": True, "stopped": stopped})
                 elif parsed.path == "/watch/start":
+                    gw.ensure_window_visible(reason="watch")
                     active_notify = body.get("active_notify")
                     self._send_json(200, gw.watcher.start(active_notify=active_notify))
                 elif parsed.path == "/watch/stop":
                     self._send_json(200, gw.watcher.stop())
+                elif parsed.path == "/region":
+                    norm = ScreenWatcher.normalize_watch_region(body)
+                    res = gw.update_config({"watch_region": norm})
+                    self._send_json(200, {"ok": True, "watch_region": norm, "config": res.get("config")})
                 elif parsed.path == "/window/open":
+                    _clear_user_closed_state()
                     self._send_json(
                         200,
                         gw.window.open(

@@ -1,4 +1,4 @@
-# SpeakDock Gateway API 参考文档 (v0.5.0)
+# SpeakDock Gateway API 参考文档 (v0.6.0)
 
 > 地址：`http://127.0.0.1:8780`（仅本机回环，可通过 `SENSE_GATEWAY_PORT` 覆盖）
 > 入口：[gateway/gateway.py](./gateway/gateway.py)
@@ -13,7 +13,9 @@
 | 健康状态 | `GET /health` | `?probe_frame=0\|1` | 返回 `voxd_ok`、`frame_ok`、`frame_error`、`mic_running`、`asr_loaded`、`tts_speaking`、`loop_active`、`waiters_by_target`、`online_targets`（15s 宽限防思考期间闪烁）、`last_msg_seq`、`config` |
 | 音频设备 | `GET /devices` | — | 枚举全部输入/输出设备 ID（支持耳机与后续 QQ 语音通话虚拟声卡热切） |
 | 热改配置 | `POST /config` | `{active_target?, barge_in?, input_device?, output_device?, tts_character?, watch_threshold?, watch_cooldown_sec?}` | 立即生效，无需重启 |
-| 抓屏 / 省 Token 拼图 | `GET /frame` | `?pack=single\|grid&frames=6&w=798&h=462&region=x,y,w,h&width=798&quality=75&base64=0` | `pack=grid` 支持 1–6 帧**零黑块自适应布局**（奇数帧最新实时帧跨两列放大）、13px TrueType 清晰时间戳、暗场提亮与 `region` 局部裁剪，默认 `798×462`（≈222 token） |
+| 抓屏 / 省 Token 拼图 | `GET /frame` | `?pack=single\|grid&frames=6&span=180&highlight=0\|1&stamp=1&use_region=1&w=798&h=462&region=x,y,w,h&width=798&quality=75&max_bytes=0&base64=0` | `pack=grid` 支持 1–6 帧**时间跨度 + 变化量加权选帧**（`0.5*novelty + 0.3*recency + 0.2*spread`）、零黑块自适应与少帧降尺寸、`highlight=1` 琥珀框+`★`标出最大变化帧、`region` 支持像素或 0–1 归一化比例，精确估算 token（42px 网格 + 544×544 下限 + 1024 上限） |
+| 陪看元信息 | `GET /frame/meta` | — | 返回 60 帧环形缓存数量与时间跨度、当前节奏预设（`calm`/`normal`/`dense`/`game`）、已唤醒/未回应止损计数、当前锁定选区与单帧/拼图 token 估算 |
+| 持久化观察选区 | `POST /region` | `{region: [rx, ry, rw, rh]}` 或 `{clear: true}` | 保存或清除 0–1 归一化观察区域 `watch_region`（写入 `config.yml`，对单帧/拼图/变化检测统一生效） |
 | 播音（多引擎可打断） | `POST /tts` | `{text, display_text?, character?, interrupt?, clean_markdown?, max_chars?, record_chat?, source?, after_seq?}` | 支持 `voxd:`（火山云端/本地 Piper）、`edge:`（免费微软神经网络如 `edge:zh-CN-XiaoyiNeural`）、`sapi:`（Windows 零依赖离线）；按 `tts_voice_by_source` 分宿主发声，支持 `tts_mode="local"` 纯离线切换与自动离线兜底 |
 | 音色列表 | `GET /tts/voices` | — | 返回全部可用在线 + 本地离线音色清单、当前 `tts_mode` 与分宿主音色映射 |
 | 立即停播 | `POST /tts/stop` | `{reason?}` | 立即中断当前播音并清空播音队列 |

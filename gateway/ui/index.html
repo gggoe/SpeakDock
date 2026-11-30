@@ -791,6 +791,64 @@
     outline: 2px dashed #60a5fa;
     outline-offset: -3px;
   }
+  .preview-tools {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .preview-stage {
+    position: relative;
+    width: 100%;
+    user-select: none;
+    touch-action: none;
+    border-radius: 7px;
+    overflow: hidden;
+  }
+  .preview-stage img {
+    display: block;
+    width: 100%;
+    height: auto;
+    pointer-events: none;
+  }
+  .region-overlay {
+    position: absolute;
+    inset: 0;
+    cursor: crosshair;
+    z-index: 2;
+  }
+  .region-overlay.disabled {
+    cursor: default;
+    pointer-events: none;
+  }
+  .region-box {
+    position: absolute;
+    display: none;
+    border: 2px solid #f59e0b;
+    background: rgba(245, 158, 11, 0.16);
+    box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.34);
+    border-radius: 3px;
+    pointer-events: none;
+  }
+  .region-box.show { display: block; }
+  .preview-tip {
+    font-size: 10.5px;
+    color: var(--muted);
+    margin-top: 4px;
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .watch-meta-bar {
+    margin-top: 6px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    background: rgba(148, 163, 184, 0.08);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    font-size: 11px;
+    color: #cbd5e1;
+    line-height: 1.5;
+  }
 </style>
 </head>
 <body>
@@ -838,9 +896,22 @@
     <div id="previewBox" class="preview-box">
       <div class="preview-head">
         <span id="previewMeta">屏幕预览</span>
-        <button id="closePreviewBtn" class="btn icon">✕</button>
+        <div class="preview-tools">
+          <button id="previewGridBtn" class="btn sm" title="预览最近 3 分钟智能选帧拼图（含 ★ 最大变化高亮）">🎞️ 拼图</button>
+          <button id="clearRegionBtn" class="btn sm" style="display:none;" title="清除已框选的观察区域，恢复全屏">🎯 全屏</button>
+          <button id="closePreviewBtn" class="btn icon">✕</button>
+        </div>
       </div>
-      <img id="screenPreview" alt="screen preview" />
+      <div id="previewStage" class="preview-stage">
+        <img id="screenPreview" alt="screen preview" />
+        <div id="regionOverlay" class="region-overlay">
+          <div id="regionBox" class="region-box"></div>
+        </div>
+      </div>
+      <div class="preview-tip">
+        <span id="previewTipText">💡 在画面上按住左键拖拽，可锁定 AI 重点观察区域</span>
+        <span id="previewTokenText"></span>
+      </div>
     </div>
 
     <div id="chatList" class="chat-list"></div>
@@ -1026,6 +1097,18 @@
             <label for="watchToggle">后台画面变化主动提醒（实时陪看，默认关闭）</label>
             <input id="watchToggle" type="checkbox" />
           </div>
+          <div class="field" style="margin-top:6px;">
+            <label for="watchPaceSelect">👁️ 实时陪看节奏预设（自动调节采样、灵敏度与防打扰冷却）</label>
+            <select id="watchPaceSelect">
+              <option value="calm">🌿 舒缓（文档/阅读：3s 采样 · 35s 冷却）</option>
+              <option value="normal" selected>⚖️ 标准（办公/通用：2s 采样 · 20s 冷却）</option>
+              <option value="dense">🔥 密集（视频/调试：1.2s 采样 · 10s 冷却）</option>
+              <option value="game">🎮 游戏（防动画误报：1s 采样 · 高阈值）</option>
+            </select>
+          </div>
+          <div id="watchMetaBar" class="watch-meta-bar">
+            缓存：0/60 帧 · 选区：全屏 · 防打扰止损：播音礼让 + 3 次未回应自动休眠
+          </div>
           <div class="field">
             <label for="maxCharsSelect">单次语音播报长度上限</label>
             <select id="maxCharsSelect">
@@ -1135,6 +1218,7 @@
             <button id="applyUpdateBtn" class="btn sm primary" style="display:none;">⬆️ 一键更新</button>
             <button id="copyUpdateCmdBtn" class="btn sm" style="display:none;">📋 复制更新命令</button>
             <a id="releaseLinkBtn" class="btn sm" href="https://github.com/gggoe/SpeakDock/releases" target="_blank" rel="noopener" style="text-decoration:none;display:none;">🔗 下载新版</a>
+            <button id="shutdownGwBtn" class="btn sm warn" style="margin-left:auto;" title="手动彻底停止本机感官网关进程">⏹ 停止网关</button>
             <span id="updateStatusText" style="font-size:11px;color:var(--muted);"></span>
           </div>
           <div id="updateHintText" style="display:none;font-size:11px;color:#fcd34d;margin-top:6px;line-height:1.45;"></div>
@@ -1230,6 +1314,7 @@ function setSettingsOpen(open) {
     void loadStorage();
     void loadDevices();
     void loadDshSessions();
+    void loadWatchMeta();
     if (health) renderSettingsState(health);
   }
 }
@@ -1242,6 +1327,7 @@ function setActiveTab(tab) {
   $('tabVoice').classList.toggle('active', tab === 'voice');
   $('tabDevice').classList.toggle('active', tab === 'device');
   $('tabParams').classList.toggle('active', tab === 'params');
+  if (tab === 'device') void loadWatchMeta();
   if (tab === 'params') renderParamTree();
 }
 
@@ -1474,8 +1560,17 @@ function renderHealth(h) {
   $('gwSub').textContent = tags.join(' · ');
 
   const micBtn = $('micBtn');
-  micBtn.className = h.mic_running ? (h.speech_active ? 'btn mic-on pulsing' : 'btn mic-on') : 'btn mic-off';
-  micBtn.textContent = h.mic_running ? '⏹ 关闭麦克风' : '🎤 开启麦克风';
+  if (h.asr_models_ok === false) {
+    micBtn.className = 'btn warn';
+    micBtn.textContent = '⚠️ 缺少语音模型';
+    micBtn.disabled = true;
+    micBtn.title = `未检测到本地 ASR 模型 (${h.asr_models_dir || 'asr-models'})，请运行 setup.ps1 或设置 SENSE_ASR_MODELS`;
+  } else {
+    micBtn.disabled = false;
+    micBtn.title = h.mic_running ? '点击关闭麦克风监听' : '点击开启麦克风监听';
+    micBtn.className = h.mic_running ? (h.speech_active ? 'btn mic-on pulsing' : 'btn mic-on') : 'btn mic-off';
+    micBtn.textContent = h.mic_running ? '⏹ 关闭麦克风' : '🎤 开启麦克风';
+  }
 
   const stopBtn = $('stopTtsBtn');
   stopBtn.disabled = !h.tts_speaking;
@@ -1661,6 +1756,18 @@ function renderHealth(h) {
   $('bargeInToggle').checked = cfg.barge_in !== false;
   $('watchToggle').checked = Boolean(h.watch_running && cfg.watch_active_notify);
   $('autoAttachToggle').checked = Boolean(cfg.auto_attach_screen);
+  if ($('watchPaceSelect') && cfg.watch_pace) {
+    $('watchPaceSelect').value = cfg.watch_pace;
+  }
+  savedWatchRegion = Array.isArray(cfg.watch_region) && cfg.watch_region.length === 4 ? cfg.watch_region : null;
+  renderRegionBox(savedWatchRegion);
+  if ($('watchMetaBar')) {
+    const regTxt = savedWatchRegion
+      ? `锁定选区 (${Math.round(savedWatchRegion[2] * 100)}%×${Math.round(savedWatchRegion[3] * 100)}%)`
+      : '全屏';
+    const ringCnt = Number(h.watch_ring_count || 0);
+    $('watchMetaBar').textContent = `缓存：${ringCnt}/60 帧 · 选区：${regTxt} · 节奏：${cfg.watch_pace || 'normal'}`;
+  }
   renderSettingsState(h);
 }
 
@@ -2001,9 +2108,14 @@ const PARAM_LABELS = {
   tts_voice_by_source: '各角色专属音色映射',
   tts_sr: '语音输出采样率 (Hz)',
   tts_max_chars: '单次朗读最大字数',
+  watch_pace: '实时陪看节奏预设（calm / normal / dense / game）',
   watch_interval_sec: '后台画面检测间隔（秒）',
   watch_threshold: '画面变化灵敏度阈值',
   watch_cooldown_sec: '主动提醒冷却时间（秒）',
+  watch_keepalive_sec: '静态画面保底入队间隔（秒）',
+  watch_max_wakes: '单次陪看会话最大主动唤醒次数',
+  watch_max_unacked: '连续未回应自动暂停主动提醒阈值',
+  watch_region: '固定观察区域归一化坐标 [x, y, w, h]（null=全屏）',
   watch_active_notify: '后台画面变化主动提醒',
   auto_attach_screen: '开口时自动附带截屏',
   frame_default_width: '默认抓屏缩放宽度（像素）',
@@ -2152,15 +2264,139 @@ $('micBtn').addEventListener('click', async () => {
 });
 $('stopTtsBtn').addEventListener('click', () => api('/tts/stop', { reason: 'ui_button' }));
 $('clearBtn').addEventListener('click', () => api('/chat/clear', {}));
-$('peekBtn').addEventListener('click', async () => {
-  const res = await api('/frame?width=960&quality=72&base64=1');
+let savedWatchRegion = null;
+let previewMode = 'single'; // 'single' | 'grid'
+
+function renderRegionBox(reg) {
+  const box = $('regionBox');
+  const clearBtn = $('clearRegionBtn');
+  if (!box || !clearBtn) return;
+  if (previewMode === 'grid') {
+    box.classList.remove('show');
+    clearBtn.style.display = savedWatchRegion ? 'inline-flex' : 'none';
+    return;
+  }
+  if (Array.isArray(reg) && reg.length === 4) {
+    box.style.left = `${(reg[0] * 100).toFixed(2)}%`;
+    box.style.top = `${(reg[1] * 100).toFixed(2)}%`;
+    box.style.width = `${(reg[2] * 100).toFixed(2)}%`;
+    box.style.height = `${(reg[3] * 100).toFixed(2)}%`;
+    box.classList.add('show');
+    clearBtn.style.display = 'inline-flex';
+  } else {
+    box.classList.remove('show');
+    clearBtn.style.display = 'none';
+  }
+}
+
+async function loadWatchMeta() {
+  try {
+    const m = await api('/frame/meta');
+    if (!m?.ok || !$('watchMetaBar')) return;
+    const regTxt = Array.isArray(m.watch_region)
+      ? `锁定选区 (${Math.round(m.watch_region[2] * 100)}%×${Math.round(m.watch_region[3] * 100)}%)`
+      : '全屏';
+    const pauseTxt = m.paused_reason === 'unacked_limit'
+      ? ' · ⏸️ 连续未回应已自动静默'
+      : (m.paused_reason === 'max_wakes' ? ' · ⏸️ 已达单次唤醒上限' : '');
+    $('watchMetaBar').textContent =
+      `缓存：${m.ring_count}/${m.ring_capacity} 帧（跨度 ${Math.round(m.span_covered_sec || 0)}s）· 选区：${regTxt} · 唤醒：${m.total_wakes}/${m.max_wakes}（未回应 ${m.unacked_wakes}/${m.max_unacked}）${pauseTxt}`;
+  } catch {}
+}
+
+async function openSinglePreview() {
+  previewMode = 'single';
+  $('regionOverlay').classList.remove('disabled');
+  $('previewTipText').textContent = '💡 在画面上按住左键拖拽，可锁定 AI 重点观察区域';
+  const res = await api('/frame?width=960&quality=72&use_region=0&base64=1');
   if (res?.ok && res.base64) {
     $('screenPreview').src = `data:image/jpeg;base64,${res.base64}`;
     $('previewMeta').textContent = `${res.width}×${res.height} · ${Math.round((res.bytes || 0) / 1024)} KB`;
+    $('previewTokenText').textContent = res.token_est ? `≈${res.token_est} tok` : '';
     $('previewBox').style.display = 'block';
+    renderRegionBox(savedWatchRegion);
+  }
+}
+
+$('peekBtn').addEventListener('click', () => void openSinglePreview());
+$('previewGridBtn').addEventListener('click', async () => {
+  previewMode = 'grid';
+  $('regionOverlay').classList.add('disabled');
+  $('previewMeta').textContent = '正在生成近 3 分钟智能拼图...';
+  const useReg = savedWatchRegion ? '1' : '0';
+  const res = await api(`/frame?pack=grid&span=180&frames=6&highlight=1&use_region=${useReg}&base64=1`);
+  if (res?.ok && res.base64) {
+    $('screenPreview').src = `data:image/jpeg;base64,${res.base64}`;
+    const n = Array.isArray(res.frames) ? res.frames.length : 1;
+    const adaptTag = res.adaptive_reduced ? ' · 静态已降帧' : '';
+    $('previewMeta').textContent = `🎞️ 智能拼图 (${n} 帧${adaptTag} · ${res.width}×${res.height} · ${Math.round((res.bytes || 0) / 1024)} KB)`;
+    $('previewTokenText').textContent = res.token_est ? `≈${res.token_est} tok` : '';
+    $('previewTipText').textContent = '★ 琥珀框为最大变化帧；再点上方 👁️ 返回单帧拖拽框选';
+    $('previewBox').style.display = 'block';
+    renderRegionBox(savedWatchRegion);
+  }
+});
+$('clearRegionBtn').addEventListener('click', async () => {
+  const res = await api('/region', { clear: true });
+  if (res?.ok) {
+    savedWatchRegion = null;
+    renderRegionBox(null);
+    flashHint('🎯 已恢复全屏观察区域', 2500);
+    void loadWatchMeta();
   }
 });
 $('closePreviewBtn').addEventListener('click', () => { $('previewBox').style.display = 'none'; });
+
+// Visual drag-to-select region on preview overlay
+(() => {
+  const overlay = $('regionOverlay');
+  let dragStart = null;
+  let curRect = null;
+  function relPos(e) {
+    const r = overlay.getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+    const y = Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)));
+    return { x, y };
+  }
+  overlay.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || previewMode !== 'single') return;
+    e.preventDefault();
+    dragStart = relPos(e);
+    curRect = null;
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!dragStart) return;
+    const p = relPos(e);
+    const x = Math.min(dragStart.x, p.x);
+    const y = Math.min(dragStart.y, p.y);
+    const w = Math.abs(p.x - dragStart.x);
+    const h = Math.abs(p.y - dragStart.y);
+    if (w > 0.02 && h > 0.02) {
+      curRect = [x, y, w, h];
+      renderRegionBox(curRect);
+    }
+  });
+  window.addEventListener('mouseup', async () => {
+    if (!dragStart) return;
+    dragStart = null;
+    if (!curRect) return;
+    const reg = curRect.map((v) => Math.round(v * 10000) / 10000);
+    curRect = null;
+    try {
+      const res = await api('/region', { region: reg });
+      if (res?.ok) {
+        savedWatchRegion = res.watch_region;
+        renderRegionBox(savedWatchRegion);
+        if (savedWatchRegion) {
+          flashHint(`🎯 已锁定观察区域（${Math.round(savedWatchRegion[2] * 100)}%×${Math.round(savedWatchRegion[3] * 100)}%）`, 3000);
+        } else {
+          flashHint('🎯 选区接近全屏，已恢复全屏观察', 2500);
+        }
+        void loadWatchMeta();
+      }
+    } catch {}
+  });
+})();
 
 $('pinBtn').addEventListener('click', () => {
   topmost = !topmost;
@@ -2282,7 +2518,16 @@ $('volcSaveBtn').addEventListener('click', async () => {
 // Settings Tab 2: Routing & Devices
 $('calloutToggle').addEventListener('change', (e) => api('/config', { callout_routing: e.target.checked }));
 $('bargeInToggle').addEventListener('change', (e) => api('/config', { barge_in: e.target.checked }));
-$('watchToggle').addEventListener('change', (e) => api(e.target.checked ? '/watch/start' : '/watch/stop', { active_notify: e.target.checked }));
+$('watchToggle').addEventListener('change', async (e) => {
+  await api(e.target.checked ? '/watch/start' : '/watch/stop', { active_notify: e.target.checked });
+  void loadWatchMeta();
+});
+$('watchPaceSelect').addEventListener('change', async (e) => {
+  const watch_pace = e.target.value;
+  await api('/config', { watch_pace });
+  showSettingsToast(`👁️ 已切换陪看节奏预设：${e.target.options[e.target.selectedIndex].text.split('（')[0]}`, 2600);
+  void loadWatchMeta();
+});
 $('autoAttachToggle').addEventListener('change', async (e) => {
   await api('/config', { auto_attach_screen: e.target.checked });
   showSettingsToast(e.target.checked ? '👁️ 已开启：开口时自动附带截屏' : '✅ 已关闭自动截屏（省额度）', 2500);
@@ -2438,6 +2683,13 @@ $('applyUpdateBtn').addEventListener('click', async () => {
     $('updateStatusText').textContent = `启动更新失败：${err?.message || err}`;
     $('applyUpdateBtn').disabled = false;
   }
+});
+$('shutdownGwBtn').addEventListener('click', async () => {
+  if (!confirm('确认彻底停止本机 SpeakDock 感官网关进程吗？停止后需手动重启网关才能恢复语音与截屏。')) return;
+  try {
+    await api('/shutdown', {});
+    showSettingsToast('⏹ 网关正在关闭...', 3000);
+  } catch {}
 });
 
 function fmtBytes(n) {
