@@ -3925,6 +3925,28 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _sig)
 
     log(f"[gateway] listening on http://{DEFAULT_HOST}:{DEFAULT_PORT} (pid={os.getpid()})")
+
+    # 方案 ③ 启动即开窗：当绑定浮窗模式开启时，确保「网关起 → 窗必开」双向等式成立
+    if (
+        os.name == "nt"
+        and bool(gw.config.get("close_window_shutdown_gateway", True))
+        and os.environ.get("SENSE_NO_AUTO_WINDOW", "").strip() != "1"
+    ):
+        def _startup_open_window() -> None:
+            time.sleep(0.8)
+            try:
+                if not gw.window._find_hwnds():
+                    _clear_user_closed_state()
+                    log("[win] startup auto-opening floating window (window-bound mode)")
+                    gw.window.open(
+                        topmost=bool(gw.config.get("window_default_topmost", True)),
+                        opacity=float(gw.config.get("window_default_opacity", 0.92)),
+                    )
+            except Exception as e:
+                log(f"[win] startup auto-open failed: {e}")
+
+        threading.Thread(target=_startup_open_window, name="win-startup-open", daemon=True).start()
+
     try:
         server.serve_forever()
     finally:
