@@ -1,6 +1,6 @@
 {
   "name": "speakdock-mcp",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "MCP stdio bridge for SpeakDock — cross-host local live voice & screen companion gateway (Windows 10/11).",
   "keywords": [
     "mcp",

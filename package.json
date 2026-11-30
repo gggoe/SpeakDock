@@ -1,6 +1,6 @@
 {
   "name": "speakdock",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "SpeakDock — Cross-host local live voice & screen companion floating dock for DeepSeek Harness (DSH), Antigravity, and MCP AI agents (Windows 10/11).",
   "keywords": [
     "dsh",
