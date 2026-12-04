@@ -219,6 +219,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "window_default_topmost": True,
     "window_default_opacity": 0.92,
     "close_window_shutdown_gateway": True,
+    "onboarding_welcomed": False,
     "chat_display_max_chars": 600,
     "data_dir": "",
     "auto_clean_enabled": False,
@@ -2737,6 +2738,70 @@ class SenseGateway:
     def touch_sensory(self) -> None:
         self._last_sensory_ts = time.monotonic()
 
+    def auto_focus_on_join(self, target: str) -> None:
+        """新宿主上麦时，若当前选中的接收角色全部离线，自动将焦点切给刚上麦的宿主（解决纯 DSH/单宿主新用户听不到的问题）。"""
+        t = str(target or "").strip()
+        if not t or t in ("all", "client", "ui_test"):
+            return
+        raw_targets = self.config.get("active_targets")
+        cur_targets = [str(x).strip() for x in raw_targets if str(x).strip()] if isinstance(raw_targets, list) else []
+        if not cur_targets:
+            fb = str(self.config.get("active_target", "") or "").strip()
+            if fb:
+                cur_targets = [fb]
+        if t in cur_targets:
+            self._maybe_play_onboarding(t)
+            return
+        grace = float(self.config.get("online_grace_sec", 180.0) or 180.0)
+        waiters_map, online_list = self.chat.waiters_snapshot(grace_sec=grace)
+        online_set = set(online_list) | set(waiters_map.keys())
+        any_selected_online = any((cid in online_set) for cid in cur_targets)
+        if not any_selected_online:
+            self.config["active_target"] = t
+            self.config["active_targets"] = [t]
+            self.save_config()
+            log(f"[route] auto-focused newly joined host target={t} (prev={cur_targets} offline)")
+            self.bus.publish("focus_switched", {"target": t, "targets": [t], "by": "auto_join"})
+            self.bus.publish("config", {"config": self.config})
+        self._maybe_play_onboarding(t)
+
+    def _maybe_play_onboarding(self, source: str) -> None:
+        """全新安装首次有宿主上麦时，主动播放一次开箱语音引导（提醒开麦与更换音色位置）。"""
+        if bool(self.config.get("onboarding_welcomed", False)):
+            return
+        # 若已有历史对话，视为老用户升级，不再打扰
+        if self.chat.last_msg_seq > 0:
+            self.config["onboarding_welcomed"] = True
+            self.save_config()
+            return
+        self.config["onboarding_welcomed"] = True
+        self.save_config()
+        spoken = (
+            "欢迎使用 SpeakDock！我现在已经在麦上等你啦。"
+            "点一下浮窗左上方发光的开启麦克风按钮，就能直接跟我说话。"
+            "如果想换声音、切离线语音或接入复刻音色，点右上角小齿轮设置里的语音就能一键调整。"
+        )
+        display = (
+            "👋 欢迎使用 SpeakDock！我现在已经在麦上等你啦~\n"
+            "1. 点浮窗左上方发光的「🎤 开启麦克风」就能直接开口说话；\n"
+            "2. 想换音色、切纯本地离线模式或配置声音复刻，点右上角「⚙️ → 🎙️ 语音」即可一键切换！"
+        )
+
+        def _speak_bg() -> None:
+            time.sleep(0.6)
+            try:
+                self.player.speak(
+                    text=spoken,
+                    display_text=display,
+                    interrupt=False,
+                    source=source,
+                    record_chat=True,
+                )
+            except Exception as e:
+                log(f"[onboarding] speak failed: {e}")
+
+        threading.Thread(target=_speak_bg, name="onboarding-welcome", daemon=True).start()
+
     def ensure_window_visible(self, reason: str = "sensory") -> None:
         """隐私可见性保障：绑定浮窗模式下，发生看屏/开麦/陪看采集时若浮窗未打开，自动弹出浮窗告知用户。"""
         if os.name != "nt" or not bool(self.config.get("close_window_shutdown_gateway", True)):
@@ -2802,7 +2867,7 @@ class SenseGateway:
             ("# 2. 麦克风与 VAD 断句", ["barge_in", "barge_in_frames", "input_device", "output_device", "vad_min_silence", "vad_min_speech", "rms_floor", "auto_sleep_sec"]),
             ("# 3. 语音合成 (TTS)", ["tts_endpoint", "tts_mode", "tts_character", "tts_local_fallback", "tts_voice_by_source", "tts_sr", "tts_max_chars"]),
             ("# 4. 屏幕与陪看", ["auto_attach_screen", "frame_default_width", "frame_default_quality", "watch_pace", "watch_active_notify", "watch_interval_sec", "watch_threshold", "watch_cooldown_sec", "watch_keepalive_sec", "watch_max_wakes", "watch_max_unacked", "watch_region"]),
-            ("# 5. 浮窗与图片上传", ["window_default_topmost", "window_default_opacity", "close_window_shutdown_gateway", "chat_display_max_chars", "upload_max_dim", "upload_jpeg_quality", "upload_compress_threshold_kb"]),
+            ("# 5. 浮窗与图片上传", ["window_default_topmost", "window_default_opacity", "close_window_shutdown_gateway", "onboarding_welcomed", "chat_display_max_chars", "upload_max_dim", "upload_jpeg_quality", "upload_compress_threshold_kb"]),
             ("# 6. 数据存储与清理", ["data_dir", "auto_clean_enabled", "auto_clean_days"]),
         ]
         try:
@@ -3589,6 +3654,7 @@ def make_handler(gw: SenseGateway):
                     timeout_sec = float(qs.get("timeout_sec", ["45"])[0])
                     claim_all = qs.get("claim_all", ["1"])[0] not in ("0", "false", "no")
                     client_id = qs.get("client_id", [""])[0]
+                    gw.auto_focus_on_join(target)
                     self._send_json(
                         200,
                         gw.chat.wait_input(

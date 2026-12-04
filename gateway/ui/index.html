@@ -849,6 +849,15 @@
     color: #cbd5e1;
     line-height: 1.5;
   }
+  @keyframes micGuideGlow {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.55); border-color: rgba(56, 189, 248, 0.85); }
+    50% { box-shadow: 0 0 0 6px rgba(56, 189, 248, 0); border-color: rgba(129, 140, 248, 0.95); }
+  }
+  .btn.mic-guide {
+    background: rgba(56, 189, 248, 0.18);
+    color: #e0f2fe;
+    animation: micGuideGlow 1.8s ease-in-out infinite;
+  }
 </style>
 </head>
 <body>
@@ -1746,7 +1755,12 @@ function renderHealth(h) {
         const offNames = offlineSelected.map((tid) => getHostMeta(tid).name || tid).join('/');
         hintEl.textContent = `✨ ${tgtLabel}（${offNames}未上麦）`;
       } else if (waitingSelected.length > 0 || h.loop_active) {
-        hintEl.textContent = `✨ ${tgtLabel}在麦监听中`;
+        if (!h.mic_running && h.asr_models_ok !== false) {
+          hintEl.textContent = `✨ ${tgtLabel}已上麦，点上方「🎤 开启麦克风」开始语音`;
+          if ($('micBtn')) $('micBtn').className = 'btn mic-off mic-guide';
+        } else {
+          hintEl.textContent = `✨ ${tgtLabel}在麦监听中`;
+        }
       } else {
         hintEl.textContent = '待机中';
       }
@@ -2126,6 +2140,7 @@ const PARAM_LABELS = {
   window_default_topmost: '浮窗默认始终置顶',
   window_default_opacity: '浮窗默认不透明度（0.35~1.0）',
   close_window_shutdown_gateway: '点浮窗右上角 × 自动关闭网关',
+  onboarding_welcomed: '是否已播放过首次开箱语音引导',
   chat_display_max_chars: '单条气泡最大显示字数',
   data_dir: '自定义数据存储根目录',
   auto_clean_enabled: '定时自动清理过期临时文件',
